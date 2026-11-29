@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -37,6 +36,14 @@ fun ProjectVersionsPane(
 
     var versions by remember(projectRoot) {
         mutableStateOf<List<ProjectVersionStore.VersionInfo>>(emptyList())
+    }
+
+    var protectedVersionIds by remember(projectRoot) {
+        mutableStateOf<Set<String>>(emptySet())
+    }
+
+    var recoveryProtectionError by remember(projectRoot) {
+        mutableStateOf<String?>(null)
     }
 
     var loading by remember {
@@ -80,7 +87,7 @@ fun ProjectVersionsPane(
     }
 
     // =====================================================
-    // LOAD VERSIONS
+    // LOAD VERSIONS AND RECOVERY PROTECTION
     // =====================================================
 
     LaunchedEffect(projectRoot, refreshKey) {
@@ -88,9 +95,45 @@ fun ProjectVersionsPane(
         errorMessage = null
 
         try {
-            versions = withContext(Dispatchers.IO) {
-                store.listVersions(projectRoot)
+            val result = withContext(Dispatchers.IO) {
+
+                val loadedVersions = store.listVersions(
+                    projectRoot
+                )
+
+                val protectionResult = runCatching {
+                    store.getRecoveryProtectedVersionIds(
+                        projectRoot
+                    )
+                }
+
+                /*
+                 * Если журнал прочитать не удалось,
+                 * блокируем удаление всех известных версий.
+                 */
+                val loadedProtectedIds =
+                    protectionResult.getOrNull()
+                        ?: loadedVersions.map {
+                            it.id
+                        }.toSet()
+
+                val protectionError =
+                    protectionResult.exceptionOrNull()?.let {
+                        it.message
+                            ?: "Не удалось проверить Recovery Journal."
+                    }
+
+                Triple(
+                    loadedVersions,
+                    loadedProtectedIds,
+                    protectionError
+                )
             }
+
+            versions = result.first
+            protectedVersionIds = result.second
+            recoveryProtectionError = result.third
+
         } catch (error: Exception) {
             errorMessage = error.message
                 ?: "Не удалось загрузить версии проекта."
@@ -146,7 +189,9 @@ fun ProjectVersionsPane(
     // VERIFY VERSION
     // =====================================================
 
-    fun verifyVersion(version: ProjectVersionStore.VersionInfo) {
+    fun verifyVersion(
+        version: ProjectVersionStore.VersionInfo
+    ) {
         scope.launch {
             busy = true
             errorMessage = null
@@ -180,7 +225,9 @@ fun ProjectVersionsPane(
     // RESTORE VERSION
     // =====================================================
 
-    fun restoreVersion(version: ProjectVersionStore.VersionInfo) {
+    fun restoreVersion(
+        version: ProjectVersionStore.VersionInfo
+    ) {
         scope.launch {
             busy = true
             errorMessage = null
@@ -205,8 +252,12 @@ fun ProjectVersionsPane(
 
             } catch (error: Exception) {
                 pendingRestore = null
+
                 errorMessage = error.message
                     ?: "Не удалось восстановить проект."
+
+                refreshKey++
+
             } finally {
                 busy = false
             }
@@ -217,7 +268,24 @@ fun ProjectVersionsPane(
     // DELETE VERSION
     // =====================================================
 
-    fun deleteVersion(version: ProjectVersionStore.VersionInfo) {
+    fun deleteVersion(
+        version: ProjectVersionStore.VersionInfo
+    ) {
+
+        if (recoveryProtectionError != null) {
+            errorMessage =
+                "Удаление заблокировано: не удалось проверить " +
+                        "журнал восстановления проекта."
+            return
+        }
+
+        if (version.id in protectedVersionIds) {
+            errorMessage =
+                "Эта версия используется незавершённой " +
+                        "операцией восстановления и защищена от удаления."
+            return
+        }
+
         scope.launch {
             busy = true
             errorMessage = null
@@ -245,8 +313,12 @@ fun ProjectVersionsPane(
 
             } catch (error: Exception) {
                 pendingDelete = null
+
                 errorMessage = error.message
                     ?: "Не удалось удалить версию."
+
+                refreshKey++
+
             } finally {
                 busy = false
             }
@@ -314,6 +386,14 @@ fun ProjectVersionsPane(
             style = MaterialTheme.typography.bodySmall
         )
 
+        recoveryProtectionError?.let { message ->
+            Text(
+                text = "Удаление версий заблокировано: $message",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+
         errorMessage?.let {
             Text(
                 text = it,
@@ -380,9 +460,20 @@ fun ProjectVersionsPane(
                         key = { it.id }
                     ) { version ->
 
+                        val deleteBlockedReason = when {
+                            recoveryProtectionError != null ->
+                                "Удаление заблокировано: не удалось проверить журнал восстановления."
+
+                            version.id in protectedVersionIds ->
+                                "Эта версия используется незавершённой операцией восстановления и защищена от удаления."
+
+                            else -> null
+                        }
+
                         ProjectVersionCard(
                             version = version,
                             enabled = !busy,
+                            deleteBlockedReason = deleteBlockedReason,
                             onVerify = {
                                 verifyVersion(version)
                             },
@@ -403,11 +494,25 @@ fun ProjectVersionsPane(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "Всего версий: ${versions.size}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.labelMedium
-            )
+            Column(
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    "Всего версий: ${versions.size}",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium
+                )
+
+                Text(
+                    "Общий объём архивов: ${
+                        formatArchiveSize(
+                            versions.sumOf { it.archiveSize }
+                        )
+                    }",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
 
             TextButton(
                 enabled = !busy && !loading,
@@ -539,6 +644,19 @@ fun ProjectVersionsPane(
     // =====================================================
 
     pendingDelete?.let { version ->
+        val deleteBlockedReason = when {
+            recoveryProtectionError != null ->
+                "Удаление заблокировано, поскольку не удалось проверить " +
+                        "журнал восстановления."
+
+            version.id in protectedVersionIds ->
+                "Эта версия используется незавершённой операцией " +
+                        "восстановления. Сначала необходимо завершить " +
+                        "восстановление проекта."
+
+            else -> null
+        }
+
         AlertDialog(
             onDismissRequest = {
                 if (!busy) pendingDelete = null
@@ -547,14 +665,25 @@ fun ProjectVersionsPane(
                 Text("Удалить версию?")
             },
             text = {
-                Text(
-                    "Версия «${version.name}» будет удалена без возможности " +
-                            "восстановления из этого снимка."
-                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Версия «${version.name}» будет удалена без возможности " +
+                                "восстановления из этого снимка."
+                    )
+
+                    deleteBlockedReason?.let {
+                        Text(
+                            text = it,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
-                    enabled = !busy,
+                    enabled = !busy && deleteBlockedReason == null,
                     onClick = {
                         deleteVersion(version)
                     },
@@ -587,6 +716,7 @@ fun ProjectVersionsPane(
 private fun ProjectVersionCard(
     version: ProjectVersionStore.VersionInfo,
     enabled: Boolean,
+    deleteBlockedReason: String?,
     onVerify: () -> Unit,
     onRestore: () -> Unit,
     onDelete: () -> Unit
@@ -638,6 +768,14 @@ private fun ProjectVersionCard(
                 )
             }
 
+            deleteBlockedReason?.let {
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
             HorizontalDivider()
 
             Row(
@@ -653,7 +791,7 @@ private fun ProjectVersionCard(
                 }
 
                 TextButton(
-                    enabled = enabled,
+                    enabled = enabled && deleteBlockedReason == null,
                     onClick = onDelete
                 ) {
                     Text(
@@ -686,7 +824,10 @@ private fun formatArchiveSize(bytes: Long): String {
             "$bytes Б"
 
         bytes < 1024L * 1024L ->
-            "%.1f КБ".format(Locale.getDefault(), bytes / 1024.0)
+            "%.1f КБ".format(
+                Locale.getDefault(),
+                bytes / 1024.0
+            )
 
         bytes < 1024L * 1024L * 1024L ->
             "%.1f МБ".format(
