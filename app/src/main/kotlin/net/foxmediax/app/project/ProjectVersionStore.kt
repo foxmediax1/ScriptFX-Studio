@@ -16,7 +16,9 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class ProjectVersionStore(
-    private val dataRoot: File = ProjectService().studioDataRoot()
+    private val dataRoot: File = ProjectService().studioDataRoot(),
+    private val journalStore: ProjectRestoreJournalStore =
+        ProjectRestoreJournalStore(dataRoot)
 ) {
 
     data class VersionInfo(
@@ -292,6 +294,45 @@ class ProjectVersionStore(
     }
 
     // =====================================================
+    // RECOVERY PROTECTION
+    // =====================================================
+
+    /**
+     * Возвращает ID версий, которые нельзя удалять,
+     * пока существует незавершённая операция восстановления.
+     *
+     * Защищаются:
+     * - целевая версия незавершённой операции;
+     * - автоматическая резервная версия.
+     *
+     * При повреждённом журнале выбрасывается IOException.
+     * Это намеренно блокирует удаление до выяснения состояния.
+     */
+    fun getRecoveryProtectedVersionIds(
+        projectRoot: File
+    ): Set<String> {
+
+        val root = projectRoot.canonicalFile
+
+        val journal = journalStore.read(root)
+            ?: return emptySet()
+
+        if (
+            journal.state ==
+            ProjectRestoreJournalStore.State.COMPLETED
+        ) {
+            return emptySet()
+        }
+
+        return buildSet {
+            add(journal.targetVersionId)
+            journal.backupVersionId?.let {
+                add(it)
+            }
+        }
+    }
+
+    // =====================================================
     // DELETE VERSION
     // =====================================================
 
@@ -305,6 +346,16 @@ class ProjectVersionStore(
         }
 
         val root = projectRoot.canonicalFile
+        val protectedVersionIds =
+            getRecoveryProtectedVersionIds(root)
+
+        if (versionId in protectedVersionIds) {
+            throw IOException(
+                "Нельзя удалить версию $versionId: она используется " +
+                        "незавершённой операцией восстановления. " +
+                        "Сначала необходимо завершить восстановление проекта."
+            )
+        }
         val versionsDir = getVersionsDirectory(root)
 
         val originalVersionDir = File(
