@@ -22,6 +22,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.foxmediax.app.project.ProjectOpenRecoveryService
 import net.foxmediax.app.project.ProjectRecoveryInspector
+import net.foxmediax.app.project.ProjectRestoreJournalStore
 import net.foxmediax.app.project.ProjectService
 import net.foxmediax.app.ui.ProjectWorkspace
 import net.foxmediax.app.ui.ScriptFXStudioTheme
@@ -79,9 +80,17 @@ fun main() = application {
         mutableStateOf<String?>(null)
     }
 
+    var retryingRecovery by remember {
+        mutableStateOf(false)
+    }
+
+    // =====================================================
+    // OPEN PROJECT
+    // =====================================================
+
     fun openProject(root: File) {
 
-        if (openingProject != null) {
+        if (openingProject != null || retryingRecovery) {
             return
         }
 
@@ -111,8 +120,6 @@ fun main() = application {
 
             } catch (error: Exception) {
 
-                // Если открытие не удалось, отдельно пытаемся
-                // получить безопасную read-only диагностику.
                 val inspectionResult = withContext(Dispatchers.IO) {
                     runCatching {
                         openRecoveryService.inspectRecovery(root)
@@ -131,6 +138,62 @@ fun main() = application {
 
             } finally {
                 openingProject = null
+            }
+        }
+    }
+
+    // =====================================================
+    // RETRY EMERGENCY RECOVERY
+    // =====================================================
+
+    fun retryEmergencyRecovery(root: File) {
+
+        if (retryingRecovery || openingProject != null) {
+            return
+        }
+
+        retryingRecovery = true
+
+        scope.launch {
+
+            try {
+
+                val result = withContext(Dispatchers.IO) {
+                    openRecoveryService.retryEmergencyRecovery(root)
+                }
+
+                screen = Screen.Workspace(
+                    result.project
+                )
+
+                recoveryNotice = result.recovery?.message
+                    ?: "Аварийное восстановление завершено."
+
+                openingError = null
+                failedProject = null
+
+                recoveryInspection = null
+                recoveryInspectionError = null
+
+            } catch (error: Exception) {
+
+                openingError = error.message
+                    ?: "Не удалось повторить аварийное восстановление."
+
+                val inspectionResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        openRecoveryService.inspectRecovery(root)
+                    }
+                }
+
+                recoveryInspection = inspectionResult.getOrNull()
+                recoveryInspectionError =
+                    inspectionResult.exceptionOrNull()?.message
+
+                failedProject = root
+
+            } finally {
+                retryingRecovery = false
             }
         }
     }
@@ -199,12 +262,29 @@ fun main() = application {
 
             openingError?.let { message ->
 
+                val inspection = recoveryInspection
+
+                val canRetryEmergencyRecovery = inspection?.let {
+                    val validState = it.state in setOf(
+                        ProjectRestoreJournalStore.State.REPLACING,
+                        ProjectRestoreJournalStore.State.ROLLBACK_REQUIRED,
+                        ProjectRestoreJournalStore.State.ROLLBACK_FAILED
+                    )
+
+                    validState &&
+                            it.backupVersionId != null &&
+                            it.backupAvailable == true &&
+                            (!it.workspaceExists || it.workspaceIsDirectory)
+                } == true
+
                 AlertDialog(
                     onDismissRequest = {
-                        openingError = null
-                        failedProject = null
-                        recoveryInspection = null
-                        recoveryInspectionError = null
+                        if (!retryingRecovery) {
+                            openingError = null
+                            failedProject = null
+                            recoveryInspection = null
+                            recoveryInspectionError = null
+                        }
                     },
                     title = {
                         Text("Не удалось открыть проект")
@@ -216,37 +296,51 @@ fun main() = application {
 
                             Text(message)
 
-                            recoveryInspection?.let { inspection ->
+                            if (retryingRecovery) {
+                                HorizontalDivider()
+
+                                Row(
+                                    horizontalArrangement =
+                                        Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator()
+
+                                    Text(
+                                        "Повторно восстанавливаем проект " +
+                                                "из резервной копии..."
+                                    )
+                                }
+                            }
+
+                            inspection?.let {
 
                                 HorizontalDivider()
 
                                 Text("Диагностика Recovery Journal")
 
                                 Text(
-                                    "Состояние операции: ${inspection.state}"
+                                    "Состояние операции: ${it.state}"
                                 )
 
                                 Text(
-                                    "ID операции: ${inspection.operationId}"
+                                    "ID операции: ${it.operationId}"
                                 )
 
                                 Text(
-                                    "Целевая версия: ${inspection.targetVersionId}"
+                                    "Целевая версия: ${it.targetVersionId}"
                                 )
 
-                                val backupStatus = when (
-                                    inspection.backupAvailable
-                                ) {
+                                Text(
+                                    "Резервная версия: " +
+                                            (it.backupVersionId ?: "отсутствует")
+                                )
+
+                                val backupStatus = when (it.backupAvailable) {
                                     true -> "доступна, проверка пройдена"
                                     false -> "не найдена или повреждена"
                                     null -> "ещё не создана"
                                 }
-
-                                Text(
-                                    "Резервная версия: " +
-                                            (inspection.backupVersionId
-                                                ?: "отсутствует")
-                                )
 
                                 Text(
                                     "Проверка резервной версии: $backupStatus"
@@ -254,17 +348,17 @@ fun main() = application {
 
                                 Text(
                                     "Временная папка существует: " +
-                                            if (inspection.workspaceExists) {
+                                            if (it.workspaceExists) {
                                                 "да"
                                             } else {
                                                 "нет"
                                             }
                                 )
 
-                                if (inspection.workspaceExists) {
+                                if (it.workspaceExists) {
                                     Text(
                                         "Временная папка является директорией: " +
-                                                if (inspection.workspaceIsDirectory) {
+                                                if (it.workspaceIsDirectory) {
                                                     "да"
                                                 } else {
                                                     "нет"
@@ -273,41 +367,70 @@ fun main() = application {
                                 }
 
                                 Text(
-                                    "Путь временной папки:\n${inspection.workspacePath}"
+                                    "Путь временной папки:\n${it.workspacePath}"
                                 )
                             }
 
                             recoveryInspectionError?.let { diagnosticError ->
+
                                 HorizontalDivider()
 
                                 Text(
-                                    "Не удалось получить дополнительную диагностику: " +
-                                            diagnosticError
+                                    "Не удалось получить дополнительную " +
+                                            "диагностику: $diagnosticError"
                                 )
                             }
                         }
                     },
                     confirmButton = {
-                        TextButton(
-                            onClick = {
 
-                                val root = failedProject
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
 
-                                openingError = null
-                                failedProject = null
-                                recoveryInspection = null
-                                recoveryInspectionError = null
+                            if (canRetryEmergencyRecovery) {
 
-                                if (root != null) {
-                                    openProject(root)
+                                TextButton(
+                                    enabled = !retryingRecovery,
+                                    onClick = {
+                                        failedProject?.let {
+                                            retryEmergencyRecovery(it)
+                                        }
+                                    }
+                                ) {
+                                    Text(
+                                        if (retryingRecovery) {
+                                            "Восстановление…"
+                                        } else {
+                                            "Повторить аварийное восстановление"
+                                        }
+                                    )
                                 }
                             }
-                        ) {
-                            Text("Повторить")
+
+                            TextButton(
+                                enabled = !retryingRecovery,
+                                onClick = {
+                                    val root = failedProject
+
+                                    openingError = null
+                                    failedProject = null
+                                    recoveryInspection = null
+                                    recoveryInspectionError = null
+
+                                    if (root != null) {
+                                        openProject(root)
+                                    }
+                                }
+                            ) {
+                                Text("Повторить открытие")
+                            }
                         }
                     },
                     dismissButton = {
+
                         TextButton(
+                            enabled = !retryingRecovery,
                             onClick = {
                                 openingError = null
                                 failedProject = null
