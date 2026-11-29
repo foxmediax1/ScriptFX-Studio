@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.foxmediax.app.project.ProjectVersionRetentionService
 import net.foxmediax.app.project.ProjectVersionRestoreService
 import net.foxmediax.app.project.ProjectVersionStore
 import java.io.File
@@ -30,6 +31,10 @@ fun ProjectVersionsPane(
 
     val restoreService = remember(store) {
         ProjectVersionRestoreService(store)
+    }
+
+    val retentionService = remember(store) {
+        ProjectVersionRetentionService(store)
     }
 
     val scope = rememberCoroutineScope()
@@ -70,6 +75,14 @@ fun ProjectVersionsPane(
         mutableStateOf(false)
     }
 
+    var showRetentionDialog by remember {
+        mutableStateOf(false)
+    }
+
+    var retentionPlan by remember {
+        mutableStateOf<ProjectVersionRetentionService.RetentionPlan?>(null)
+    }
+
     var pendingRestore by remember {
         mutableStateOf<ProjectVersionStore.VersionInfo?>(null)
     }
@@ -107,10 +120,6 @@ fun ProjectVersionsPane(
                     )
                 }
 
-                /*
-                 * Если журнал прочитать не удалось,
-                 * блокируем удаление всех известных версий.
-                 */
                 val loadedProtectedIds =
                     protectionResult.getOrNull()
                         ?: loadedVersions.map {
@@ -326,6 +335,96 @@ fun ProjectVersionsPane(
     }
 
     // =====================================================
+    // PREVIEW RETENTION
+    // =====================================================
+
+    fun previewRetention() {
+        scope.launch {
+            busy = true
+            errorMessage = null
+            statusMessage = null
+
+            try {
+                val plan = withContext(Dispatchers.IO) {
+                    retentionService.createPlan(
+                        projectRoot = projectRoot
+                    )
+                }
+
+                retentionPlan = plan
+                showRetentionDialog = true
+
+            } catch (error: Exception) {
+                errorMessage = error.message
+                    ?: "Не удалось рассчитать план очистки."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    // =====================================================
+    // APPLY RETENTION
+    // =====================================================
+
+    fun applyRetention() {
+        val approvedPlan = retentionPlan ?: return
+
+        scope.launch {
+            busy = true
+            errorMessage = null
+            statusMessage = null
+
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    retentionService.cleanup(
+                        projectRoot = projectRoot,
+                        approvedPlan = approvedPlan
+                    )
+                }
+
+                showRetentionDialog = false
+                retentionPlan = null
+
+                val message = buildString {
+                    append("Очистка завершена. Удалено версий: ")
+                    append(result.deletedCount)
+                    append(". Освобождено: ")
+                    append(formatArchiveSize(result.releasedBytes))
+                    append(".")
+
+                    if (result.skippedVersions.isNotEmpty()) {
+                        appendLine()
+                        append("Пропущено версий: ")
+                        append(result.skippedVersions.size)
+                        append(". Некоторые версии могли быть защищены ")
+                        append("или измениться после предварительной проверки.")
+                    }
+
+                    if (result.remainingPlan.exceedsBudgetAfterCleanup) {
+                        appendLine()
+                        append("Лимит объёма всё ещё превышен: ")
+                        append("оставшиеся версии защищены политикой ")
+                        append("или Recovery Journal.")
+                    }
+                }
+
+                statusMessage = message
+                refreshKey++
+
+            } catch (error: Exception) {
+                errorMessage = error.message
+                    ?: "Не удалось выполнить очистку версий."
+
+                refreshKey++
+
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    // =====================================================
     // UI
     // =====================================================
 
@@ -339,7 +438,8 @@ fun ProjectVersionsPane(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(
                 modifier = Modifier.weight(1f),
@@ -355,6 +455,15 @@ fun ProjectVersionsPane(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
+            }
+
+            OutlinedButton(
+                enabled = !busy && !loading,
+                onClick = {
+                    previewRetention()
+                }
+            ) {
+                Text("Очистка старых")
             }
 
             Button(
@@ -506,7 +615,9 @@ fun ProjectVersionsPane(
                 Text(
                     "Общий объём архивов: ${
                         formatArchiveSize(
-                            versions.sumOf { it.archiveSize }
+                            versions.sumOf {
+                                it.archiveSize.coerceAtLeast(0L)
+                            }
                         )
                     }",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -586,6 +697,171 @@ fun ProjectVersionsPane(
                     enabled = !busy,
                     onClick = {
                         showCreateDialog = false
+                    }
+                ) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    // =====================================================
+    // RETENTION PREVIEW DIALOG
+    // =====================================================
+
+    if (showRetentionDialog && retentionPlan != null) {
+        val plan = retentionPlan!!
+
+        AlertDialog(
+            onDismissRequest = {
+                if (!busy) {
+                    showRetentionDialog = false
+                    retentionPlan = null
+                }
+            },
+            title = {
+                Text("Очистка старых версий")
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+
+                    Text(
+                        "Политика хранения",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    Text(
+                        "Сохранять последние ${plan.policy.keepLatestCount} версий."
+                    )
+
+                    Text(
+                        "Максимальный объём архивов: ${
+                            formatArchiveSize(
+                                plan.policy.maxTotalArchiveBytes
+                            )
+                        }."
+                    )
+
+                    HorizontalDivider()
+
+                    Text(
+                        "Текущее состояние",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    Text(
+                        "Количество версий: ${plan.totalVersionCount}"
+                    )
+
+                    Text(
+                        "Общий объём: ${
+                            formatArchiveSize(plan.totalArchiveBytes)
+                        }"
+                    )
+
+                    Text(
+                        "Версий под защитой Recovery Journal: " +
+                                "${plan.protectedVersionCount}"
+                    )
+
+                    HorizontalDivider()
+
+                    Text(
+                        "Предварительная очистка",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+
+                    Text(
+                        "Будет удалено версий: ${plan.versionsToDeleteCount}"
+                    )
+
+                    Text(
+                        "Освободится: ${
+                            formatArchiveSize(plan.bytesToRelease)
+                        }"
+                    )
+
+                    Text(
+                        "Останется версий: ${plan.projectedVersionCount}"
+                    )
+
+                    Text(
+                        "Останется архивов на: ${
+                            formatArchiveSize(plan.projectedArchiveBytes)
+                        }"
+                    )
+
+                    if (plan.versionsToDelete.isNotEmpty()) {
+                        HorizontalDivider()
+
+                        Text(
+                            "Кандидаты на удаление",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+
+                        plan.versionsToDelete
+                            .take(6)
+                            .forEach { version ->
+                                Text(
+                                    "• ${version.name} — " +
+                                            formatArchiveSize(version.archiveSize),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+
+                        if (plan.versionsToDelete.size > 6) {
+                            Text(
+                                "И ещё ${plan.versionsToDelete.size - 6} версий.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+
+                    if (plan.exceedsBudgetAfterCleanup) {
+                        HorizontalDivider()
+
+                        Text(
+                            "После очистки лимит всё ещё будет превышен. " +
+                                    "Оставшиеся версии защищены политикой хранения " +
+                                    "или Recovery Journal.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    if (plan.versionsToDelete.isEmpty()) {
+                        Text(
+                            "Очистка не требуется. Все версии будут сохранены.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy && plan.versionsToDelete.isNotEmpty(),
+                    onClick = {
+                        applyRetention()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text(
+                        if (busy) "Очистка…" else "Удалить старые версии"
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        showRetentionDialog = false
+                        retentionPlan = null
                     }
                 ) {
                     Text("Отмена")
@@ -819,26 +1095,28 @@ private fun formatVersionDate(timestamp: Long): String {
 }
 
 private fun formatArchiveSize(bytes: Long): String {
-    return when {
-        bytes < 1024L ->
-            "$bytes Б"
+    val safeBytes = bytes.coerceAtLeast(0L)
 
-        bytes < 1024L * 1024L ->
+    return when {
+        safeBytes < 1024L ->
+            "$safeBytes Б"
+
+        safeBytes < 1024L * 1024L ->
             "%.1f КБ".format(
                 Locale.getDefault(),
-                bytes / 1024.0
+                safeBytes / 1024.0
             )
 
-        bytes < 1024L * 1024L * 1024L ->
+        safeBytes < 1024L * 1024L * 1024L ->
             "%.1f МБ".format(
                 Locale.getDefault(),
-                bytes / (1024.0 * 1024.0)
+                safeBytes / (1024.0 * 1024.0)
             )
 
         else ->
             "%.2f ГБ".format(
                 Locale.getDefault(),
-                bytes / (1024.0 * 1024.0 * 1024.0)
+                safeBytes / (1024.0 * 1024.0 * 1024.0)
             )
     }
 }
