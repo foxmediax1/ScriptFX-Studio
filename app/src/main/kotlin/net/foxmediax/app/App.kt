@@ -1,3 +1,4 @@
+
 package net.foxmediax.app
 
 import androidx.compose.foundation.layout.Arrangement
@@ -12,20 +13,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.foxmediax.app.project.ProjectOpenRecoveryService
 import net.foxmediax.app.project.ProjectService
-import net.foxmediax.app.project.ProjectVersionRestoreService
 import net.foxmediax.app.ui.ProjectWorkspace
 import net.foxmediax.app.ui.ScriptFXStudioTheme
 import net.foxmediax.app.ui.StudioHome
 import java.io.File
 
 sealed interface Screen {
+
     data object Home : Screen
 
     data class Workspace(
@@ -39,8 +40,10 @@ fun main() = application {
         ProjectService()
     }
 
-    val restoreService = remember {
-        ProjectVersionRestoreService()
+    val openRecoveryService = remember {
+        ProjectOpenRecoveryService(
+            projectService = service
+        )
     }
 
     val scope = rememberCoroutineScope()
@@ -79,20 +82,14 @@ fun main() = application {
             try {
 
                 val result = withContext(Dispatchers.IO) {
-
-                    val recovery =
-                        restoreService.recoverInterruptedRestore(root)
-
-                    val opened = service.openProject(root)
-
-                    opened to recovery
+                    openRecoveryService.openProject(root)
                 }
 
                 screen = Screen.Workspace(
-                    result.first
+                    result.project
                 )
 
-                recoveryNotice = result.second?.message
+                recoveryNotice = result.recovery?.message
                 failedProject = null
 
             } catch (error: Exception) {
@@ -140,9 +137,9 @@ fun main() = application {
                 }
             }
 
-            // =================================================
+            // ================================================
             // PROJECT OPENING
-            // =================================================
+            // ================================================
 
             openingProject?.let { project ->
 
@@ -167,9 +164,9 @@ fun main() = application {
                 )
             }
 
-            // =================================================
+            // ================================================
             // RECOVERY ERROR
-            // =================================================
+            // ================================================
 
             openingError?.let { message ->
 
@@ -214,9 +211,9 @@ fun main() = application {
                 )
             }
 
-            // =================================================
+            // ================================================
             // SUCCESSFUL RECOVERY NOTICE
-            // =================================================
+            // ================================================
 
             recoveryNotice?.let { message ->
 
