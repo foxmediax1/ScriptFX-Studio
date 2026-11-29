@@ -86,6 +86,12 @@ class ProjectEmergencyRecoveryTest {
     /**
      * Создаёт незавершённую операцию восстановления
      * с указанным конечным аварийным состоянием.
+     *
+     * Важно: BACKUP_CREATED является самостоятельным
+     * состоянием до начала замены файлов.
+     *
+     * Поэтому для него нельзя сначала переходить
+     * в REPLACING, а затем пытаться вернуться назад.
      */
     private fun createFailedOperation(
         project: File,
@@ -110,29 +116,43 @@ class ProjectEmergencyRecoveryTest {
             workspace = workspace
         )
 
+        // PREPARING -> STAGED
         journal = context.journalStore.update(
             journal,
             ProjectRestoreJournalStore.State.STAGED
         )
 
+        // STAGED -> BACKUP_CREATED
         journal = context.journalStore.update(
             journal,
             state = ProjectRestoreJournalStore.State.BACKUP_CREATED,
             backupVersionId = backupVersionId
         )
 
-        journal = context.journalStore.update(
-            journal,
-            ProjectRestoreJournalStore.State.REPLACING
-        )
-
+        // Если нужен сценарий BACKUP_CREATED,
+        // оставляем журнал в этом состоянии.
         if (
-            finalState != ProjectRestoreJournalStore.State.REPLACING
+            finalState !=
+            ProjectRestoreJournalStore.State.BACKUP_CREATED
         ) {
+
+            // BACKUP_CREATED -> REPLACING
             journal = context.journalStore.update(
                 journal,
-                finalState
+                ProjectRestoreJournalStore.State.REPLACING
             )
+
+            // При необходимости переводим журнал
+            // в одно из аварийных состояний.
+            if (
+                finalState !=
+                ProjectRestoreJournalStore.State.REPLACING
+            ) {
+                journal = context.journalStore.update(
+                    journal,
+                    finalState
+                )
+            }
         }
 
         return workspace
@@ -163,13 +183,11 @@ class ProjectEmergencyRecoveryTest {
 
         stateFile.writeText("initial state")
 
-        // Версия, к которой изначально планировалось вернуться.
         context.versionStore.createVersion(
             project,
             "Target version"
         )
 
-        // Состояние непосредственно перед аварией.
         stateFile.writeText("state before interrupted restore")
 
         val backupVersion = context.versionStore.createVersion(
@@ -183,7 +201,6 @@ class ProjectEmergencyRecoveryTest {
             backupVersionId = backupVersion.id
         )
 
-        // Имитируем частично изменённый проект.
         stateFile.writeText("partially restored state")
 
         File(
@@ -338,13 +355,11 @@ class ProjectEmergencyRecoveryTest {
             error.message.orEmpty().contains("не найдена или повреждена")
         )
 
-        // Проект не должен измениться.
         assertEquals(
             "partial project state",
             stateFile.readText()
         )
 
-        // Журнал и рабочая папка должны остаться на месте.
         assertNotNull(
             context.journalStore.read(project)
         )
