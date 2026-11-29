@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.project
 
 import java.io.File
@@ -14,7 +13,9 @@ import java.io.File
 class ProjectOpenRecoveryService(
     private val projectService: ProjectService = ProjectService(),
     private val restoreService: ProjectVersionRestoreService =
-        ProjectVersionRestoreService()
+        ProjectVersionRestoreService(),
+    private val recoveryInspector: ProjectRecoveryInspector =
+        ProjectRecoveryInspector()
 ) {
 
     /**
@@ -36,12 +37,8 @@ class ProjectOpenRecoveryService(
      * 2. Выполняем проверку Recovery Journal.
      * 3. При необходимости восстанавливаем проект.
      * 4. Открываем проект через ProjectService.
-     *
-     * Если recovery завершилось ошибкой, открытие проекта
-     * прекращается, исключение передаётся вызывающему коду.
      */
     fun openProject(root: File): OpenResult {
-
         require(root.exists()) {
             "Папка проекта не существует: ${root.absolutePath}"
         }
@@ -58,5 +55,16 @@ class ProjectOpenRecoveryService(
             project = openedProject,
             recovery = recovery
         )
+    }
+
+    /**
+     * Получает read-only диагностику незавершённого восстановления.
+     *
+     * Метод не запускает восстановление и не изменяет проект.
+     */
+    fun inspectRecovery(
+        root: File
+    ): ProjectRecoveryInspector.Inspection? {
+        return recoveryInspector.inspect(root)
     }
 }
