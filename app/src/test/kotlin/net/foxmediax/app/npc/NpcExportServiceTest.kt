@@ -1,4 +1,9 @@
+
 package net.foxmediax.app.npc
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 import java.io.File
 import java.nio.file.Files
@@ -12,6 +17,10 @@ import kotlin.test.assertTrue
 class NpcExportServiceTest {
 
     private val temporaryDirectories = mutableListOf<File>()
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+    }
 
     private fun tempDir(): File {
         val directory = Files
@@ -86,6 +95,7 @@ class NpcExportServiceTest {
         )
 
         assertTrue(plan.canExport)
+
         assertEquals(
             NpcExportService.Action.ADD,
             plan.entries.single {
@@ -99,14 +109,22 @@ class NpcExportServiceTest {
         )
 
         assertTrue(result.success, result.message)
-        assertTrue(exportedFile(minecraft, project, "merchant").isFile)
 
-        val exportedContent =
-            exportedFile(minecraft, project, "merchant").readText()
+        val target = exportedFile(
+            minecraft,
+            project,
+            "merchant"
+        )
 
-        assertTrue(
-            exportedContent.contains("\"id\": \"merchant\"") ||
-                    exportedContent.contains("\"id\":\"merchant\"")
+        assertTrue(target.isFile)
+
+        val exportedJson = json.parseToJsonElement(
+            target.readText()
+        ).jsonObject
+
+        assertEquals(
+            "merchant",
+            exportedJson["id"]?.jsonPrimitive?.content
         )
     }
 
@@ -195,6 +213,7 @@ class NpcExportServiceTest {
         )
 
         assertFalse(result.success)
+
         assertEquals(
             manualContent,
             target.readText()
@@ -294,6 +313,7 @@ class NpcExportServiceTest {
 
         assertTrue(result.success, result.message)
         assertTrue(target.exists())
+
         assertEquals(
             manualContent,
             target.readText()
