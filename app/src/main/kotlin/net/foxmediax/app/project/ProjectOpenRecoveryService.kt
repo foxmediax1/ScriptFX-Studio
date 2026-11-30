@@ -5,15 +5,6 @@ import net.foxmediax.app.npc.NpcExportRecoveryService
 import java.io.File
 import java.io.IOException
 
-/**
- * Безопасное открытие проекта Studio.
- *
- * Перед передачей проекта в интерфейс:
- * 1. Восстанавливает незавершённое восстановление версии проекта.
- * 2. Загружает манифест проекта.
- * 3. Проверяет и восстанавливает незавершённый экспорт NPC.
- * 4. Только после успешных проверок возвращает открытый проект.
- */
 class ProjectOpenRecoveryService(
     private val projectService: ProjectService = ProjectService(),
     private val restoreService: ProjectVersionRestoreService =
@@ -26,7 +17,14 @@ class ProjectOpenRecoveryService(
         }
 ) {
 
+    /**
+     * Сохраняет совместимость с результатом восстановления версии проекта.
+     * Дополнительно содержит объединённое сообщение о восстановлении NPC.
+     */
     data class RecoveryNotice(
+        val action: ProjectVersionRestoreService.RecoveryAction?,
+        val targetVersionId: String?,
+        val backupVersionId: String?,
         val message: String
     )
 
@@ -35,9 +33,6 @@ class ProjectOpenRecoveryService(
         val recovery: RecoveryNotice?
     )
 
-    /**
-     * Обычное безопасное открытие проекта.
-     */
     fun openProject(root: File): OpenResult {
         validateProjectDirectory(root)
 
@@ -45,17 +40,10 @@ class ProjectOpenRecoveryService(
 
         return openProjectAfterRecovery(
             root = root,
-            previousRecoveryMessage = versionRecovery?.message
+            versionRecovery = versionRecovery
         )
     }
 
-    /**
-     * Повторное аварийное восстановление из автоматической
-     * резервной версии.
-     *
-     * Разрешено только для состояний:
-     * REPLACING, ROLLBACK_REQUIRED, ROLLBACK_FAILED.
-     */
     fun retryEmergencyRecovery(root: File): OpenResult {
         validateProjectDirectory(root)
 
@@ -111,13 +99,10 @@ class ProjectOpenRecoveryService(
 
         return openProjectAfterRecovery(
             root = root,
-            previousRecoveryMessage = recovery.message
+            versionRecovery = recovery
         )
     }
 
-    /**
-     * Получает read-only диагностику незавершённого восстановления версии.
-     */
     fun inspectRecovery(
         root: File
     ): ProjectRecoveryInspector.Inspection? {
@@ -126,7 +111,7 @@ class ProjectOpenRecoveryService(
 
     private fun openProjectAfterRecovery(
         root: File,
-        previousRecoveryMessage: String?
+        versionRecovery: ProjectVersionRestoreService.RecoveryResult?
     ): OpenResult {
         val openedProject = projectService.openProject(root)
 
@@ -136,26 +121,27 @@ class ProjectOpenRecoveryService(
         )
 
         val messages = listOfNotNull(
-            previousRecoveryMessage,
+            versionRecovery?.message,
             npcRecoveryMessage
         ).filter { it.isNotBlank() }
 
+        val notice = if (messages.isEmpty()) {
+            null
+        } else {
+            RecoveryNotice(
+                action = versionRecovery?.action,
+                targetVersionId = versionRecovery?.targetVersionId,
+                backupVersionId = versionRecovery?.backupVersionId,
+                message = messages.joinToString("\n\n")
+            )
+        }
+
         return OpenResult(
             project = openedProject,
-            recovery = messages
-                .takeIf { it.isNotEmpty() }
-                ?.joinToString("\n\n")
-                ?.let(::RecoveryNotice)
+            recovery = notice
         )
     }
 
-    /**
-     * Проверяет журнал экспорта NPC в папке Minecraft,
-     * указанной в манифесте проекта.
-     *
-     * При пустом exportPath восстановление пропускается.
-     * При ошибке восстановления открытие проекта блокируется.
-     */
     private fun recoverNpcExport(
         projectRoot: File,
         exportPath: String
