@@ -8,6 +8,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -20,6 +21,9 @@ import androidx.compose.ui.window.application
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.foxmediax.app.integration.StudioLaunchContext
+import net.foxmediax.app.integration.StudioLaunchContextStore
+import net.foxmediax.app.integration.StudioLaunchProjectResolver
 import net.foxmediax.app.project.ProjectOpenRecoveryService
 import net.foxmediax.app.project.ProjectRecoveryInspector
 import net.foxmediax.app.project.ProjectRestoreJournalStore
@@ -27,6 +31,7 @@ import net.foxmediax.app.project.ProjectService
 import net.foxmediax.app.ui.ProjectWorkspace
 import net.foxmediax.app.ui.ScriptFXStudioTheme
 import net.foxmediax.app.ui.StudioHome
+import net.foxmediax.app.ui.WorkspaceTab
 import java.io.File
 
 sealed interface Screen {
@@ -34,11 +39,12 @@ sealed interface Screen {
     data object Home : Screen
 
     data class Workspace(
-        val openedProject: ProjectService.OpenedProject
+        val openedProject: ProjectService.OpenedProject,
+        val initialWorkspace: WorkspaceTab = WorkspaceTab.SCENARIOS
     ) : Screen
 }
 
-fun main() = application {
+fun main(args: Array<String>) = application {
 
     val service = remember {
         ProjectService()
@@ -48,6 +54,18 @@ fun main() = application {
         ProjectOpenRecoveryService(
             projectService = service
         )
+    }
+
+    val launchResolver = remember {
+        StudioLaunchProjectResolver(
+            projectService = service
+        )
+    }
+
+    val launchContextResult = remember {
+        runCatching {
+            StudioLaunchContextStore.consumeFromArguments(args)
+        }
     }
 
     val scope = rememberCoroutineScope()
@@ -68,8 +86,20 @@ fun main() = application {
         mutableStateOf<String?>(null)
     }
 
+    var launchContextError by remember {
+        mutableStateOf<String?>(null)
+    }
+
     var failedProject by remember {
         mutableStateOf<File?>(null)
+    }
+
+    var failedWorkspace by remember {
+        mutableStateOf(WorkspaceTab.SCENARIOS)
+    }
+
+    var failedLaunchContext by remember {
+        mutableStateOf<StudioLaunchContext?>(null)
     }
 
     var recoveryInspection by remember {
@@ -88,7 +118,11 @@ fun main() = application {
     // OPEN PROJECT
     // =====================================================
 
-    fun openProject(root: File) {
+    fun openProject(
+        root: File,
+        initialWorkspace: WorkspaceTab = WorkspaceTab.SCENARIOS,
+        launchContext: StudioLaunchContext? = null
+    ) {
 
         if (openingProject != null || retryingRecovery) {
             return
@@ -96,6 +130,7 @@ fun main() = application {
 
         openingProject = root
         openingError = null
+        launchContextError = null
         recoveryNotice = null
         recoveryInspection = null
         recoveryInspectionError = null
@@ -105,15 +140,34 @@ fun main() = application {
             try {
 
                 val result = withContext(Dispatchers.IO) {
-                    openRecoveryService.openProject(root)
+
+                    val recoveryResult =
+                        openRecoveryService.openProject(root)
+
+                    val openedProject = if (launchContext != null) {
+                        launchResolver.bindExportTarget(
+                            openedProject = recoveryResult.project,
+                            context = launchContext
+                        )
+                    } else {
+                        recoveryResult.project
+                    }
+
+                    recoveryResult.copy(
+                        project = openedProject
+                    )
                 }
 
                 screen = Screen.Workspace(
-                    result.project
+                    openedProject = result.project,
+                    initialWorkspace = initialWorkspace
                 )
 
                 recoveryNotice = result.recovery?.message
+
                 failedProject = null
+                failedWorkspace = WorkspaceTab.SCENARIOS
+                failedLaunchContext = null
 
                 recoveryInspection = null
                 recoveryInspectionError = null
@@ -132,6 +186,8 @@ fun main() = application {
 
                 screen = Screen.Home
                 failedProject = root
+                failedWorkspace = initialWorkspace
+                failedLaunchContext = launchContext
 
                 openingError = error.message
                     ?: "Не удалось безопасно открыть проект."
@@ -152,6 +208,9 @@ fun main() = application {
             return
         }
 
+        val launchContext = failedLaunchContext
+        val initialWorkspace = failedWorkspace
+
         retryingRecovery = true
 
         scope.launch {
@@ -159,11 +218,27 @@ fun main() = application {
             try {
 
                 val result = withContext(Dispatchers.IO) {
-                    openRecoveryService.retryEmergencyRecovery(root)
+
+                    val recoveryResult =
+                        openRecoveryService.retryEmergencyRecovery(root)
+
+                    val openedProject = if (launchContext != null) {
+                        launchResolver.bindExportTarget(
+                            openedProject = recoveryResult.project,
+                            context = launchContext
+                        )
+                    } else {
+                        recoveryResult.project
+                    }
+
+                    recoveryResult.copy(
+                        project = openedProject
+                    )
                 }
 
                 screen = Screen.Workspace(
-                    result.project
+                    openedProject = result.project,
+                    initialWorkspace = initialWorkspace
                 )
 
                 recoveryNotice = result.recovery?.message
@@ -171,6 +246,8 @@ fun main() = application {
 
                 openingError = null
                 failedProject = null
+                failedWorkspace = WorkspaceTab.SCENARIOS
+                failedLaunchContext = null
 
                 recoveryInspection = null
                 recoveryInspectionError = null
@@ -198,6 +275,56 @@ fun main() = application {
         }
     }
 
+    // =====================================================
+    // INITIALIZE FROM MINECRAFT
+    // =====================================================
+
+    LaunchedEffect(Unit) {
+
+        if (launchContextResult.isFailure) {
+
+            launchContextError =
+                launchContextResult.exceptionOrNull()?.message
+                    ?: "Не удалось прочитать контекст запуска Minecraft."
+
+            return@LaunchedEffect
+        }
+
+        val context = launchContextResult.getOrNull()
+            ?: return@LaunchedEffect
+
+        if (context.projectId.isNullOrBlank()) {
+
+            launchContextError =
+                "Minecraft не передал идентификатор проекта. " +
+                        "Открой проект в панели ScriptFX и повтори запуск Studio."
+
+            return@LaunchedEffect
+        }
+
+        try {
+
+            val prepared = withContext(Dispatchers.IO) {
+                launchResolver.prepare(context)
+            }
+
+            openProject(
+                root = prepared.projectRoot,
+                initialWorkspace = prepared.initialWorkspace,
+                launchContext = context
+            )
+
+        } catch (error: Exception) {
+
+            launchContextError = error.message
+                ?: "Не удалось подготовить проект для запуска из Minecraft."
+        }
+    }
+
+    // =====================================================
+    // WINDOW
+    // =====================================================
+
     Window(
         onCloseRequest = ::exitApplication,
         title = "ScriptFX Studio"
@@ -222,6 +349,7 @@ fun main() = application {
                     ProjectWorkspace(
                         project = opened.manifest,
                         projectRoot = opened.root,
+                        initialTab = currentScreen.initialWorkspace,
                         onBackToHome = {
                             screen = Screen.Home
                         }
@@ -257,6 +385,34 @@ fun main() = application {
             }
 
             // ================================================
+            // LAUNCH CONTEXT ERROR
+            // ================================================
+
+            launchContextError?.let { message ->
+
+                AlertDialog(
+                    onDismissRequest = {
+                        launchContextError = null
+                    },
+                    title = {
+                        Text("Интеграция с Minecraft")
+                    },
+                    text = {
+                        Text(message)
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                launchContextError = null
+                            }
+                        ) {
+                            Text("Понятно")
+                        }
+                    }
+                )
+            }
+
+            // ================================================
             // RECOVERY ERROR
             // ================================================
 
@@ -265,6 +421,7 @@ fun main() = application {
                 val inspection = recoveryInspection
 
                 val canRetryEmergencyRecovery = inspection?.let {
+
                     val validState = it.state in setOf(
                         ProjectRestoreJournalStore.State.REPLACING,
                         ProjectRestoreJournalStore.State.ROLLBACK_REQUIRED,
@@ -275,6 +432,7 @@ fun main() = application {
                             it.backupVersionId != null &&
                             it.backupAvailable == true &&
                             (!it.workspaceExists || it.workspaceIsDirectory)
+
                 } == true
 
                 AlertDialog(
@@ -282,6 +440,8 @@ fun main() = application {
                         if (!retryingRecovery) {
                             openingError = null
                             failedProject = null
+                            failedWorkspace = WorkspaceTab.SCENARIOS
+                            failedLaunchContext = null
                             recoveryInspection = null
                             recoveryInspectionError = null
                         }
@@ -297,6 +457,7 @@ fun main() = application {
                             Text(message)
 
                             if (retryingRecovery) {
+
                                 HorizontalDivider()
 
                                 Row(
@@ -356,6 +517,7 @@ fun main() = application {
                                 )
 
                                 if (it.workspaceExists) {
+
                                     Text(
                                         "Временная папка является директорией: " +
                                                 if (it.workspaceIsDirectory) {
@@ -411,7 +573,10 @@ fun main() = application {
                             TextButton(
                                 enabled = !retryingRecovery,
                                 onClick = {
+
                                     val root = failedProject
+                                    val workspace = failedWorkspace
+                                    val context = failedLaunchContext
 
                                     openingError = null
                                     failedProject = null
@@ -419,7 +584,11 @@ fun main() = application {
                                     recoveryInspectionError = null
 
                                     if (root != null) {
-                                        openProject(root)
+                                        openProject(
+                                            root = root,
+                                            initialWorkspace = workspace,
+                                            launchContext = context
+                                        )
                                     }
                                 }
                             ) {
@@ -434,6 +603,8 @@ fun main() = application {
                             onClick = {
                                 openingError = null
                                 failedProject = null
+                                failedWorkspace = WorkspaceTab.SCENARIOS
+                                failedLaunchContext = null
                                 recoveryInspection = null
                                 recoveryInspectionError = null
                             }
