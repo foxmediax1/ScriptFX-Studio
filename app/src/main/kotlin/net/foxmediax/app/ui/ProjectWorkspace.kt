@@ -120,6 +120,12 @@ fun ProjectWorkspace(
                     )
                 }
 
+                WorkspaceTab.NPC -> {
+                    NpcsPane(
+                        projectRoot = projectRoot
+                    )
+                }
+
                 WorkspaceTab.SETTINGS -> {
                     SettingsPane(
                         projectRoot = projectRoot,
