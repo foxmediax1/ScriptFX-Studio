@@ -51,6 +51,7 @@ enum class CanvasMode {
 enum class WorkspaceTab(val label: String) {
     SCENARIOS("Сценарии"),
     NPC("NPC"),
+    NPC_SCENES("Сцены NPC"),
     QUESTS("Квесты"),
     TRIGGERS("Триггеры"),
     CUTSCENES("Катсцены"),
@@ -122,6 +123,12 @@ fun ProjectWorkspace(
 
                 WorkspaceTab.NPC -> {
                     NpcsPane(
+                        projectRoot = projectRoot
+                    )
+                }
+
+                WorkspaceTab.NPC_SCENES -> {
+                    NpcScenesPane(
                         projectRoot = projectRoot
                     )
                 }
