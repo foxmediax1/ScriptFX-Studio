@@ -40,7 +40,7 @@ class StudioLaunchProjectResolver(
         val workspace = WorkspaceTab.entries.firstOrNull {
             it.name == context.requestedWorkspace
         } ?: throw IOException(
-            "Неизвестная рабочая область Studio: ${context.requestedWorkspace}"
+            "Неизвестную рабочую область Studio: ${context.requestedWorkspace}"
         )
 
         val minecraftRoot = File(context.minecraftRoot).canonicalFile
@@ -90,7 +90,8 @@ class StudioLaunchProjectResolver(
             )
         }
 
-        if (!studioProjectsRoot.exists() &&
+        if (
+            !studioProjectsRoot.exists() &&
             !studioProjectsRoot.mkdirs() &&
             !studioProjectsRoot.isDirectory
         ) {
@@ -128,7 +129,10 @@ class StudioLaunchProjectResolver(
             )
         }
 
-        if (studioProjectRoot.exists() && !studioProjectRoot.isDirectory) {
+        if (
+            studioProjectRoot.exists() &&
+            !studioProjectRoot.isDirectory
+        ) {
             throw IOException(
                 "Путь локального проекта Studio занят файлом:\n" +
                         studioProjectRoot.absolutePath
@@ -162,9 +166,6 @@ class StudioLaunchProjectResolver(
 
     /**
      * Привязывает открытый проект Studio к текущей папке Minecraft.
-     *
-     * Вызывается после ProjectOpenRecoveryService, чтобы сначала
-     * завершить восстановление версии проекта и экспортного журнала.
      */
     fun bindExportTarget(
         openedProject: ProjectService.OpenedProject,
