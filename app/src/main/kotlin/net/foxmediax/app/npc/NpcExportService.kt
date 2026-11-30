@@ -438,6 +438,14 @@ object NpcExportService {
         projectRoot: File,
         minecraftRoot: File
     ): ExportResult {
+        return export(projectRoot, minecraftRoot) { _, _ -> }
+    }
+
+    internal fun export(
+        projectRoot: File,
+        minecraftRoot: File,
+        beforeApply: (Int, Entry) -> Unit
+    ): ExportResult {
         val plan = createPlan(projectRoot, minecraftRoot)
 
         if (!plan.canExport) {
@@ -638,7 +646,14 @@ object NpcExportService {
             writeManifestFile(stagedManifest, newManaged)
 
             // Применяем подготовленные изменения.
-            for (change in changes) {
+            for ((index, change) in changes.withIndex()) {
+                val entry = plan.entries.firstOrNull {
+                    it.path == change.relativePath
+                } ?: throw IOException(
+                    "Не найдена запись плана: ${change.relativePath}"
+                )
+
+                beforeApply(index, entry)
                 if (change.remove) {
                     Files.deleteIfExists(change.target.toPath())
                 } else {
