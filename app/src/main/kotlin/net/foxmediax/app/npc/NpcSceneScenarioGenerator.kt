@@ -2,9 +2,7 @@ package net.foxmediax.app.npc
 
 import java.io.File
 import java.io.IOException
-import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 object NpcSceneScenarioGenerator {
@@ -26,7 +24,6 @@ object NpcSceneScenarioGenerator {
         }
 
         val store = NpcSceneStore(root)
-
         val issues = store.validate(
             scene = scene,
             knownNpcIds = knownNpcIds
@@ -40,6 +37,7 @@ object NpcSceneScenarioGenerator {
         }
 
         val script = store.toScript(scene)
+
         val content = buildString {
             appendLine("# Generated from NPC scene '${scene.id}'.")
             appendLine("# Edit the source scene in ScriptFX Studio.")
@@ -110,20 +108,12 @@ object NpcSceneScenarioGenerator {
                 bytes
             )
 
-            try {
-                // Без REPLACE_EXISTING: не перезаписываем файл,
-                // даже если он появился после предварительной проверки.
-                Files.move(
-                    temporary.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(
-                    temporary.toPath(),
-                    target.toPath()
-                )
-            }
+            // Не используем REPLACE_EXISTING или ATOMIC_MOVE:
+            // если целевой файл уже существует, операция должна завершиться ошибкой.
+            Files.move(
+                temporary.toPath(),
+                target.toPath()
+            )
 
             return target
         } finally {
