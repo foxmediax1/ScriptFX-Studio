@@ -64,8 +64,23 @@ class ProjectVersionRetentionService(
         val deletedCount: Int
             get() = deletedVersions.size
 
+        /**
+         * Суммарный размер удалённых архивов.
+         *
+         * Расчёт находится непосредственно внутри data class,
+         * поэтому не зависит от функций внешнего класса.
+         */
         val releasedBytes: Long
-            get() = deletedVersions.sumArchiveSizes()
+            get() = deletedVersions.fold(0L) { total, version ->
+
+                val size = version.archiveSize.coerceAtLeast(0L)
+
+                if (Long.MAX_VALUE - total < size) {
+                    Long.MAX_VALUE
+                } else {
+                    total + size
+                }
+            }
     }
 
     companion object {
@@ -105,10 +120,8 @@ class ProjectVersionRetentionService(
             )
 
         /*
-         * Если Recovery Journal повреждён или недоступен,
-         * getRecoveryProtectedVersionIds выбросит IOException.
-         *
-         * В этом случае план не создаётся и очистка не начнётся.
+         * При повреждённом журнале метод выбросит IOException.
+         * Очистка в таком случае не начинается.
          */
         val protectedIds = versionStore
             .getRecoveryProtectedVersionIds(root)
@@ -143,13 +156,6 @@ class ProjectVersionRetentionService(
                 ProjectVersionStore.VersionInfo
                 >()
 
-        /*
-         * Удаляем старые версии только пока это необходимо
-         * для достижения лимита.
-         *
-         * Последние и защищённые версии отсутствуют
-         * в candidates.
-         */
         for (version in candidates) {
 
             if (projectedBytes <= policy.maxTotalArchiveBytes) {
@@ -187,14 +193,10 @@ class ProjectVersionRetentionService(
      *
      * Перед удалением план рассчитывается повторно.
      *
-     * Из нового плана выбираются только те версии,
-     * которые уже присутствовали в подтверждённом плане.
-     *
-     * Это предотвращает удаление новых версий,
-     * появившихся после отображения окна подтверждения.
-     *
-     * Защита deleteVersion проверяется отдельно для
-     * каждой версии непосредственно перед удалением.
+     * Удаляются только версии, которые:
+     * - были в подтверждённом плане;
+     * - всё ещё подходят под текущую политику;
+     * - не защищены Recovery Journal.
      */
     fun cleanup(
         projectRoot: File,
@@ -270,13 +272,7 @@ class ProjectVersionRetentionService(
             }
         }
 
-        /*
-         * После удаления повторно проверяем:
-         * - список версий;
-         * - Recovery Journal;
-         * - защищённые версии;
-         * - остаточный объём.
-         */
+        // После удаления повторно проверяем остаток.
         val remainingPlan = createPlan(
             projectRoot = root,
             policy = approvedPlan.policy
@@ -318,18 +314,7 @@ class ProjectVersionRetentionService(
         versions: List<ProjectVersionStore.VersionInfo>
     ): Long {
         return versions.fold(0L) { total, version ->
-            val size = version.archiveSize.coerceAtLeast(0L)
 
-            if (Long.MAX_VALUE - total < size) {
-                Long.MAX_VALUE
-            } else {
-                total + size
-            }
-        }
-    }
-
-    private fun List<ProjectVersionStore.VersionInfo>.sumArchiveSizes(): Long {
-        return fold(0L) { total, version ->
             val size = version.archiveSize.coerceAtLeast(0L)
 
             if (Long.MAX_VALUE - total < size) {
