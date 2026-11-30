@@ -22,6 +22,7 @@ class NpcExportJournalStoreTest {
 
     private val sourceHash = "a".repeat(64)
     private val backupHash = "b".repeat(64)
+    private val manifestNewHash = "c".repeat(64)
 
     private fun tempDir(): File {
         val directory = Files
@@ -59,10 +60,14 @@ class NpcExportJournalStoreTest {
             } else {
                 "staged/$targetPath"
             },
-            backupPath = "backup/$targetPath",
+            backupPath = if (action == "ADD") {
+                null
+            } else {
+                "backup/$targetPath"
+            },
             targetExisted = action != "ADD",
             sourceHash = if (action == "REMOVE") null else sourceHash,
-            backupHash = backupHash
+            backupHash = if (action == "ADD") null else backupHash
         )
     }
 
@@ -78,9 +83,29 @@ class NpcExportJournalStoreTest {
             workspace = workspace,
             entries = listOf(entry),
             manifestExisted = true,
+            manifestNewHash = manifestNewHash,
             manifestBackupPath = "backup/manifest.backup",
             manifestBackupHash = backupHash
         )
+    }
+
+    private fun moveToApplying(
+        root: File,
+        store: NpcExportJournalStore
+    ): NpcExportJournalStore.Journal {
+        var journal = createJournal(root, store)
+
+        journal = store.update(
+            journal,
+            NpcExportJournalStore.State.STAGED
+        )
+
+        journal = store.update(
+            journal,
+            NpcExportJournalStore.State.APPLYING
+        )
+
+        return journal
     }
 
     @AfterTest
@@ -97,7 +122,6 @@ class NpcExportJournalStoreTest {
         val store = NpcExportJournalStore()
 
         val created = createJournal(root, store)
-
         val loaded = NpcExportJournalStore().read(root)
 
         assertNotNull(loaded)
@@ -107,6 +131,7 @@ class NpcExportJournalStoreTest {
         assertEquals(created.state, loaded.state)
         assertEquals(created.entries, loaded.entries)
         assertEquals(created.manifestBackupHash, loaded.manifestBackupHash)
+        assertEquals(created.manifestNewHash, loaded.manifestNewHash)
     }
 
     @Test
@@ -159,17 +184,7 @@ class NpcExportJournalStoreTest {
         val root = createRoot()
         val store = NpcExportJournalStore()
 
-        var journal = createJournal(root, store)
-
-        journal = store.update(
-            journal,
-            NpcExportJournalStore.State.STAGED
-        )
-
-        journal = store.update(
-            journal,
-            NpcExportJournalStore.State.APPLYING
-        )
+        var journal = moveToApplying(root, store)
 
         journal = store.update(
             journal,
@@ -197,21 +212,41 @@ class NpcExportJournalStoreTest {
         val root = createRoot()
         val store = NpcExportJournalStore()
 
-        var journal = createJournal(root, store)
-
-        journal = store.update(
-            journal,
-            NpcExportJournalStore.State.STAGED
-        )
-
-        journal = store.update(
-            journal,
-            NpcExportJournalStore.State.APPLYING
-        )
+        var journal = moveToApplying(root, store)
 
         journal = store.update(
             journal,
             NpcExportJournalStore.State.COMPLETED
+        )
+
+        assertFailsWith<IOException> {
+            store.update(
+                journal,
+                NpcExportJournalStore.State.ROLLBACK_REQUIRED
+            )
+        }
+    }
+
+    @Test
+    fun `rolled back state is terminal`() {
+        val root = createRoot()
+        val store = NpcExportJournalStore()
+
+        var journal = moveToApplying(root, store)
+
+        journal = store.update(
+            journal,
+            NpcExportJournalStore.State.ROLLBACK_REQUIRED
+        )
+
+        journal = store.update(
+            journal,
+            NpcExportJournalStore.State.ROLLED_BACK
+        )
+
+        assertEquals(
+            NpcExportJournalStore.State.ROLLED_BACK,
+            journal.state
         )
 
         assertFailsWith<IOException> {
@@ -255,6 +290,7 @@ class NpcExportJournalStoreTest {
                 workspace = createWorkspace(root),
                 entries = listOf(createEntry()),
                 manifestExisted = true,
+                manifestNewHash = manifestNewHash,
                 manifestBackupPath = "backup/manifest.backup",
                 manifestBackupHash = backupHash
             )
@@ -306,6 +342,7 @@ class NpcExportJournalStoreTest {
                     )
                 ),
                 manifestExisted = true,
+                manifestNewHash = manifestNewHash,
                 manifestBackupPath = "backup/manifest.backup",
                 manifestBackupHash = backupHash
             )
@@ -330,7 +367,8 @@ class NpcExportJournalStoreTest {
                     ".scriptfx-npc-transaction-${UUID.randomUUID()}"
                 ),
                 entries = emptyList(),
-                manifestExisted = false
+                manifestExisted = false,
+                manifestNewHash = manifestNewHash
             )
         }
     }
@@ -355,7 +393,8 @@ class NpcExportJournalStoreTest {
                         backupHash = null
                     )
                 ),
-                manifestExisted = false
+                manifestExisted = false,
+                manifestNewHash = manifestNewHash
             )
         }
     }
@@ -410,21 +449,35 @@ class NpcExportJournalStoreTest {
         val root = createRoot()
         val store = NpcExportJournalStore()
 
-        var journal = createJournal(root, store)
-
-        journal = store.update(
-            journal,
-            NpcExportJournalStore.State.STAGED
-        )
-
-        journal = store.update(
-            journal,
-            NpcExportJournalStore.State.APPLYING
-        )
+        var journal = moveToApplying(root, store)
 
         store.update(
             journal,
             NpcExportJournalStore.State.COMPLETED
+        )
+
+        assertTrue(store.delete(root))
+        assertNull(store.read(root))
+        assertFalse(
+            File(root, NpcExportJournalStore.JOURNAL_FILE).exists()
+        )
+    }
+
+    @Test
+    fun `rolled back journal can be deleted`() {
+        val root = createRoot()
+        val store = NpcExportJournalStore()
+
+        var journal = moveToApplying(root, store)
+
+        journal = store.update(
+            journal,
+            NpcExportJournalStore.State.ROLLBACK_REQUIRED
+        )
+
+        store.update(
+            journal,
+            NpcExportJournalStore.State.ROLLED_BACK
         )
 
         assertTrue(store.delete(root))
