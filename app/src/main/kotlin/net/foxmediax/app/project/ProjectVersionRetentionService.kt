@@ -51,6 +51,22 @@ class ProjectVersionRetentionService(
                 .coerceAtLeast(0L)
     }
 
+    /**
+     * Результат проверки политики после создания версии.
+     *
+     * requiresUserReview означает, что нужно показать
+     * пользователю план очистки или предупреждение.
+     *
+     * Само удаление здесь не выполняется.
+     */
+    data class PostCreationCheck(
+        val plan: RetentionPlan
+    ) {
+        val requiresUserReview: Boolean
+            get() = plan.versionsToDelete.isNotEmpty() ||
+                    plan.exceedsBudgetAfterCleanup
+    }
+
     data class SkippedVersion(
         val version: ProjectVersionStore.VersionInfo,
         val reason: String
@@ -64,12 +80,6 @@ class ProjectVersionRetentionService(
         val deletedCount: Int
             get() = deletedVersions.size
 
-        /**
-         * Суммарный размер удалённых архивов.
-         *
-         * Расчёт находится непосредственно внутри data class,
-         * поэтому не зависит от функций внешнего класса.
-         */
         val releasedBytes: Long
             get() = deletedVersions.fold(0L) { total, version ->
 
@@ -89,6 +99,10 @@ class ProjectVersionRetentionService(
             maxTotalArchiveBytes = 5L * 1024L * 1024L * 1024L
         )
     }
+
+    // =====================================================
+    // CREATE PLAN
+    // =====================================================
 
     /**
      * Рассчитывает план очистки.
@@ -188,6 +202,38 @@ class ProjectVersionRetentionService(
         )
     }
 
+    // =====================================================
+    // POST-CREATION POLICY CHECK
+    // =====================================================
+
+    /**
+     * Проверяет политику хранения после создания новой версии.
+     *
+     * Возвращает план, если:
+     * - есть старые версии, подходящие для очистки;
+     * - либо лимит всё ещё превышен даже после возможной очистки.
+     *
+     * Метод никогда не удаляет архивы.
+     */
+    fun checkAfterVersionCreated(
+        projectRoot: File,
+        policy: Policy = DEFAULT_POLICY
+    ): PostCreationCheck {
+
+        val plan = createPlan(
+            projectRoot = projectRoot,
+            policy = policy
+        )
+
+        return PostCreationCheck(
+            plan = plan
+        )
+    }
+
+    // =====================================================
+    // CLEANUP
+    // =====================================================
+
     /**
      * Выполняет ранее показанный пользователю план очистки.
      *
@@ -211,7 +257,6 @@ class ProjectVersionRetentionService(
             )
         }
 
-        // Повторно проверяем журнал и рассчитываем свежий план.
         val currentPlan = createPlan(
             projectRoot = root,
             policy = approvedPlan.policy
@@ -272,7 +317,6 @@ class ProjectVersionRetentionService(
             }
         }
 
-        // После удаления повторно проверяем остаток.
         val remainingPlan = createPlan(
             projectRoot = root,
             policy = approvedPlan.policy
@@ -284,6 +328,10 @@ class ProjectVersionRetentionService(
             remainingPlan = remainingPlan
         )
     }
+
+    // =====================================================
+    // VALIDATION
+    // =====================================================
 
     private fun validateProjectRoot(
         projectRoot: File
@@ -309,6 +357,10 @@ class ProjectVersionRetentionService(
 
         return root
     }
+
+    // =====================================================
+    // ARCHIVE SIZE
+    // =====================================================
 
     private fun sumArchiveSizes(
         versions: List<ProjectVersionStore.VersionInfo>
