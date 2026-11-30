@@ -10,6 +10,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
@@ -57,6 +58,8 @@ object NpcExportService {
         ignoreUnknownKeys = true
     }
 
+    private val journalStore = NpcExportJournalStore()
+
     private data class SourceFile(
         val file: File,
         val relativePath: String
@@ -89,6 +92,7 @@ object NpcExportService {
             )
 
             val assets = store.assetFiles(npc.id)
+
             val groups = listOf(
                 assets.models to "customs/models",
                 assets.animations to "customs/animations",
@@ -253,7 +257,11 @@ object NpcExportService {
         if (path.isBlank()) return false
         if (path.startsWith("/") || path.startsWith("\\")) return false
         if (path.contains('\\')) return false
-        if (path.split('/').any { it.isBlank() || it == "." || it == ".." }) {
+
+        if (path.split('/').any {
+                it.isBlank() || it == "." || it == ".."
+            }
+        ) {
             return false
         }
 
@@ -286,7 +294,10 @@ object NpcExportService {
         }
 
         if (hasSymlinkInPath(minecraftRoot, destinationRoot)) {
-            return Plan(emptyList(), "Путь назначения содержит символическую ссылку.")
+            return Plan(
+                emptyList(),
+                "Путь назначения содержит символическую ссылку."
+            )
         }
 
         if (destinationRoot.exists() && !destinationRoot.isDirectory) {
@@ -441,20 +452,18 @@ object NpcExportService {
         return export(projectRoot, minecraftRoot) { _, _ -> }
     }
 
+    @Synchronized
     internal fun export(
         projectRoot: File,
         minecraftRoot: File,
         beforeApply: (Int, Entry) -> Unit
     ): ExportResult {
-        val plan = createPlan(projectRoot, minecraftRoot)
+        if (!projectRoot.isDirectory) {
+            return failed("Папка проекта не найдена.")
+        }
 
-        if (!plan.canExport) {
-            return ExportResult(
-                false,
-                0,
-                0,
-                plan.error ?: "Экспорт заблокирован конфликтами."
-            )
+        if (!minecraftRoot.isDirectory) {
+            return failed("Папка Minecraft не найдена.")
         }
 
         val destinationRoot = npcDestinationRoot(
@@ -462,27 +471,38 @@ object NpcExportService {
             projectRoot.name
         )
 
+        // Сначала восстанавливаем предыдущую транзакцию.
+        // Новый экспорт не должен начинаться, если восстановление не удалось.
+        val recovery = NpcExportRecoveryService.recover(destinationRoot)
+
+        if (!recovery.success) {
+            return failed(
+                "Новый экспорт NPC заблокирован. " +
+                        recovery.message
+            )
+        }
+
+        val plan = createPlan(projectRoot, minecraftRoot)
+
+        if (!plan.canExport) {
+            return failed(
+                plan.error ?: "Экспорт заблокирован конфликтами."
+            )
+        }
+
         val transactionRoot = File(
             destinationRoot,
             ".scriptfx-npc-transaction-${UUID.randomUUID()}"
         )
 
         var transactionCreated = false
+        var journal: NpcExportJournalStore.Journal? = null
+
         val changes = mutableListOf<PreparedChange>()
-        var manifestBackup: File? = null
-        var manifestExisted = false
-        var manifestCommitted = false
 
         try {
             val sources = collectSources(projectRoot)
                 .associateBy { it.relativePath }
-
-            val manifest = File(destinationRoot, MANIFEST)
-            val previous = if (manifest.isFile) {
-                readManifest(manifest)
-            } else {
-                emptyMap()
-            }
 
             if (!destinationRoot.exists()) {
                 if (!destinationRoot.mkdirs() && !destinationRoot.isDirectory) {
@@ -491,31 +511,50 @@ object NpcExportService {
             }
 
             if (hasSymlinkInPath(minecraftRoot, destinationRoot)) {
-                throw SecurityException("Путь назначения содержит символическую ссылку.")
+                throw SecurityException(
+                    "Путь назначения содержит символическую ссылку."
+                )
+            }
+
+            val manifest = File(destinationRoot, MANIFEST)
+
+            val previous = if (manifest.isFile) {
+                readManifest(manifest)
+            } else {
+                emptyMap()
             }
 
             if (!transactionRoot.mkdir()) {
-                throw IOException("Не удалось создать временную область транзакции.")
+                throw IOException(
+                    "Не удалось создать временную область транзакции."
+                )
             }
+
             transactionCreated = true
 
             val stagedRoot = File(transactionRoot, "staged")
             val backupRoot = File(transactionRoot, "backup")
 
             if (!stagedRoot.mkdirs() || !backupRoot.mkdirs()) {
-                throw IOException("Не удалось подготовить области транзакции.")
+                throw IOException(
+                    "Не удалось подготовить области транзакции."
+                )
             }
 
             var copied = 0
             var removed = 0
+
             val newManaged = linkedMapOf<String, String>()
 
-            // Подготавливаем файлы и резервные копии, не меняя Minecraft.
+            // Подготавливаем файлы и резервные копии.
+            // Игровые файлы пока не изменяются.
             for (entry in plan.entries) {
                 when (entry.action) {
                     Action.ADD, Action.UPDATE -> {
                         val source = sources[entry.path]
-                            ?: throw IOException("Исходный файл не найден: ${entry.path}")
+                            ?: throw IOException(
+                                "Исходный файл не найден: ${entry.path}"
+                            )
 
                         val target = File(
                             destinationRoot,
@@ -529,18 +568,28 @@ object NpcExportService {
                             !isSafePath(destinationRoot, target) ||
                             hasSymlinkInPath(destinationRoot, target)
                         ) {
-                            throw SecurityException("Небезопасный путь: ${entry.path}")
+                            throw SecurityException(
+                                "Небезопасный путь: ${entry.path}"
+                            )
                         }
 
-                        if (!staged.parentFile.mkdirs() && !staged.parentFile.isDirectory) {
-                            throw IOException("Не удалось подготовить временный файл.")
+                        if (
+                            !staged.parentFile.mkdirs() &&
+                            !staged.parentFile.isDirectory
+                        ) {
+                            throw IOException(
+                                "Не удалось подготовить временный файл."
+                            )
                         }
 
-                        if (!target.parentFile.exists() &&
+                        if (
+                            !target.parentFile.exists() &&
                             !target.parentFile.mkdirs() &&
                             !target.parentFile.isDirectory
                         ) {
-                            throw IOException("Не удалось создать папку назначения.")
+                            throw IOException(
+                                "Не удалось создать папку назначения."
+                            )
                         }
 
                         source.file.copyTo(staged, overwrite = false)
@@ -549,11 +598,18 @@ object NpcExportService {
 
                         if (existed) {
                             if (!target.isFile) {
-                                throw IOException("Целевой объект не является файлом.")
+                                throw IOException(
+                                    "Целевой объект не является файлом."
+                                )
                             }
 
-                            if (!backup.parentFile.mkdirs() && !backup.parentFile.isDirectory) {
-                                throw IOException("Не удалось создать резервную копию.")
+                            if (
+                                !backup.parentFile.mkdirs() &&
+                                !backup.parentFile.isDirectory
+                            ) {
+                                throw IOException(
+                                    "Не удалось создать резервную копию."
+                                )
                             }
 
                             target.copyTo(backup, overwrite = false)
@@ -582,18 +638,27 @@ object NpcExportService {
                             !isSafePath(destinationRoot, target) ||
                             hasSymlinkInPath(destinationRoot, target)
                         ) {
-                            throw SecurityException("Небезопасный путь удаления.")
+                            throw SecurityException(
+                                "Небезопасный путь удаления."
+                            )
                         }
 
                         if (target.exists()) {
                             if (!target.isFile) {
-                                throw IOException("Удаляемый объект не является файлом.")
+                                throw IOException(
+                                    "Удаляемый объект не является файлом."
+                                )
                             }
 
                             val backup = File(backupRoot, entry.path)
 
-                            if (!backup.parentFile.mkdirs() && !backup.parentFile.isDirectory) {
-                                throw IOException("Не удалось создать резервную копию.")
+                            if (
+                                !backup.parentFile.mkdirs() &&
+                                !backup.parentFile.isDirectory
+                            ) {
+                                throw IOException(
+                                    "Не удалось создать резервную копию."
+                                )
                             }
 
                             target.copyTo(backup, overwrite = false)
@@ -613,7 +678,9 @@ object NpcExportService {
 
                     Action.UNCHANGED -> {
                         val source = sources[entry.path]
-                            ?: throw IOException("Исходный файл не найден: ${entry.path}")
+                            ?: throw IOException(
+                                "Исходный файл не найден: ${entry.path}"
+                            )
 
                         newManaged[entry.path] = sha256(source.file)
                     }
@@ -621,29 +688,104 @@ object NpcExportService {
                     Action.PRESERVE -> Unit
 
                     Action.CONFLICT -> {
-                        throw IOException("Обнаружен конфликт: ${entry.path}")
+                        throw IOException(
+                            "Обнаружен конфликт: ${entry.path}"
+                        )
                     }
                 }
             }
 
-            // Сохраняем старый манифест отдельно.
-            manifestExisted = manifest.exists()
+            // Проверяем и резервируем старый манифест.
+            val manifestExisted = manifest.exists()
+
+            var manifestBackup: File? = null
 
             if (manifestExisted) {
                 if (
                     !manifest.isFile ||
                     Files.isSymbolicLink(manifest.toPath())
                 ) {
-                    throw IOException("Манифест NPC является небезопасным объектом.")
+                    throw IOException(
+                        "Манифест NPC является небезопасным объектом."
+                    )
                 }
 
                 manifestBackup = File(transactionRoot, "manifest.backup")
                 manifest.copyTo(manifestBackup, overwrite = false)
             }
 
-            // Готовим новый манифест до применения изменений.
+            // Подготавливаем новый манифест.
             val stagedManifest = File(transactionRoot, "manifest.new")
             writeManifestFile(stagedManifest, newManaged)
+
+            // Создаём постоянный журнал.
+            // Пути внутри журнала относительные к transactionRoot.
+            val journalEntries = changes.map { change ->
+                val sourceHash = if (change.remove) {
+                    null
+                } else {
+                    val staged = change.staged
+                        ?: throw IOException(
+                            "Не найден подготовленный файл: ${change.relativePath}"
+                        )
+                    sha256(staged)
+                }
+
+                val backupHash = change.backup?.let(::sha256)
+
+                NpcExportJournalStore.Entry(
+                    targetPath = change.relativePath,
+                    action = if (change.remove) "REMOVE" else if (
+                        change.existedBefore
+                    ) {
+                        "UPDATE"
+                    } else {
+                        "ADD"
+                    },
+                    stagedPath = change.staged?.let {
+                        transactionRoot.toPath()
+                            .relativize(it.toPath())
+                            .toString()
+                            .replace(File.separatorChar, '/')
+                    },
+                    backupPath = change.backup?.let {
+                        transactionRoot.toPath()
+                            .relativize(it.toPath())
+                            .toString()
+                            .replace(File.separatorChar, '/')
+                    },
+                    targetExisted = change.existedBefore,
+                    sourceHash = sourceHash,
+                    backupHash = backupHash
+                )
+            }
+
+            journal = journalStore.create(
+                destinationRoot = destinationRoot,
+                workspace = transactionRoot,
+                entries = journalEntries,
+                manifestExisted = manifestExisted,
+                manifestNewHash = sha256(stagedManifest),
+                manifestBackupPath = manifestBackup?.let {
+                    transactionRoot.toPath()
+                        .relativize(it.toPath())
+                        .toString()
+                        .replace(File.separatorChar, '/')
+                },
+                manifestBackupHash = manifestBackup?.let(::sha256)
+            )
+
+            // Все файлы и резервные копии подготовлены.
+            journal = journalStore.update(
+                journal,
+                NpcExportJournalStore.State.STAGED
+            )
+
+            // Важно: APPLYING сохраняется до первой модификации Minecraft.
+            journal = journalStore.update(
+                journal,
+                NpcExportJournalStore.State.APPLYING
+            )
 
             // Применяем подготовленные изменения.
             for ((index, change) in changes.withIndex()) {
@@ -654,14 +796,25 @@ object NpcExportService {
                 )
 
                 beforeApply(index, entry)
+
                 if (change.remove) {
+                    if (hasSymlinkInPath(destinationRoot, change.target)) {
+                        throw SecurityException(
+                            "Путь удаления содержит символическую ссылку."
+                        )
+                    }
+
                     Files.deleteIfExists(change.target.toPath())
                 } else {
                     val staged = change.staged
-                        ?: throw IOException("Не найден подготовленный файл.")
+                        ?: throw IOException(
+                            "Не найден подготовленный файл."
+                        )
 
                     if (hasSymlinkInPath(destinationRoot, change.target)) {
-                        throw SecurityException("Путь назначения изменился во время экспорта.")
+                        throw SecurityException(
+                            "Путь назначения изменился во время экспорта."
+                        )
                     }
 
                     moveReplacing(staged, change.target)
@@ -670,74 +823,114 @@ object NpcExportService {
 
             // Манифест записывается последним.
             if (hasSymlinkInPath(destinationRoot, manifest)) {
-                throw SecurityException("Путь манифеста содержит символическую ссылку.")
+                throw SecurityException(
+                    "Путь манифеста содержит символическую ссылку."
+                )
             }
 
             moveReplacing(stagedManifest, manifest)
-            manifestCommitted = true
 
-            transactionRoot.deleteRecursively()
+            // Фиксируем успешное завершение до очистки рабочей области.
+            journal = journalStore.update(
+                journal,
+                NpcExportJournalStore.State.COMPLETED
+            )
+
+            // Если очистка прервётся, следующий запуск обнаружит COMPLETED
+            // и завершит очистку через RecoveryService.
+            cleanupTransactionWorkspace(transactionRoot)
+            journalStore.delete(destinationRoot)
 
             return ExportResult(
-                true,
-                copied,
-                removed,
-                "Экспорт NPC завершён. Файлов скопировано: $copied, удалено: $removed."
+                success = true,
+                copied = copied,
+                removed = removed,
+                message = buildString {
+                    append("Экспорт NPC завершён. ")
+                    append("Файлов скопировано: $copied, удалено: $removed.")
+
+                    if (recovery.recovered) {
+                        append(" Предыдущая незавершённая транзакция восстановлена.")
+                    }
+                }
             )
         } catch (error: Exception) {
-            val rollbackErrors = mutableListOf<String>()
+            // Если постоянный журнал уже создан, откат выполняет
+            // единый RecoveryService с проверкой SHA-256.
+            if (journal != null) {
+                val recoveryResult =
+                    NpcExportRecoveryService.recover(destinationRoot)
 
-            // Восстанавливаем манифест, если он уже был заменён.
-            if (manifestCommitted) {
+                if (recoveryResult.success) {
+                    return ExportResult(
+                        success = false,
+                        copied = 0,
+                        removed = 0,
+                        message = "Ошибка экспорта NPC: ${error.message}. " +
+                                recoveryResult.message
+                    )
+                }
+
+                return ExportResult(
+                    success = false,
+                    copied = 0,
+                    removed = 0,
+                    message = "Ошибка экспорта NPC: ${error.message}. " +
+                            "Аварийное восстановление не завершено: " +
+                            recoveryResult.message +
+                            " Журнал и резервные копии сохранены."
+                )
+            }
+
+            // Если журнал ещё не был создан, Minecraft не изменялся.
+            // Можно безопасно удалить только нашу неподтверждённую рабочую область.
+            if (transactionCreated) {
                 try {
-                    val manifest = File(destinationRoot, MANIFEST)
-
-                    if (manifestExisted) {
-                        val backup = manifestBackup
-                            ?: throw IOException("Резервная копия манифеста отсутствует.")
-
-                        copyReplacing(backup, manifest)
-                    } else {
-                        Files.deleteIfExists(manifest.toPath())
-                    }
-                } catch (rollbackError: Exception) {
-                    rollbackErrors += "манифест: ${rollbackError.message}"
+                    cleanupTransactionWorkspace(transactionRoot)
+                } catch (cleanupError: Exception) {
+                    return ExportResult(
+                        success = false,
+                        copied = 0,
+                        removed = 0,
+                        message = "Ошибка подготовки экспорта NPC: " +
+                                "${error.message}. Не удалось очистить временную " +
+                                "область: ${cleanupError.message}. Путь: " +
+                                transactionRoot.path
+                    )
                 }
             }
 
-            // Откатываем файлы в обратном порядке.
-            for (change in changes.asReversed()) {
-                try {
-                    if (change.existedBefore) {
-                        val backup = change.backup
-                            ?: throw IOException("Резервная копия отсутствует.")
+            return failed("Ошибка подготовки экспорта NPC: ${error.message}")
+        }
+    }
 
-                        copyReplacing(backup, change.target)
-                    } else {
-                        Files.deleteIfExists(change.target.toPath())
-                    }
-                } catch (rollbackError: Exception) {
-                    rollbackErrors += "${change.relativePath}: ${rollbackError.message}"
-                }
-            }
+    private fun failed(message: String): ExportResult {
+        return ExportResult(
+            success = false,
+            copied = 0,
+            removed = 0,
+            message = message
+        )
+    }
 
-            val rollbackMessage = if (rollbackErrors.isEmpty()) {
-                " Предыдущие файлы восстановлены."
-            } else {
-                " ВНИМАНИЕ: не удалось полностью выполнить откат: " +
-                        rollbackErrors.joinToString("; ") +
-                        ". Временная область сохранена: ${transactionRoot.path}"
-            }
+    private fun cleanupTransactionWorkspace(workspace: File) {
+        if (!workspace.exists()) return
 
-            if (transactionCreated && rollbackErrors.isEmpty()) {
-                transactionRoot.deleteRecursively()
-            }
+        if (Files.isSymbolicLink(workspace.toPath())) {
+            throw IOException(
+                "Рабочая область транзакции является символической ссылкой."
+            )
+        }
 
-            return ExportResult(
-                false,
-                0,
-                0,
-                "Ошибка экспорта NPC: ${error.message}.$rollbackMessage"
+        if (!workspace.isDirectory) {
+            throw IOException(
+                "Рабочая область транзакции не является папкой."
+            )
+        }
+
+        if (!workspace.deleteRecursively() && workspace.exists()) {
+            throw IOException(
+                "Не удалось очистить рабочую область транзакции."
             )
         }
     }
@@ -746,7 +939,9 @@ object NpcExportService {
         val parent = target.parentFile
 
         if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
-            throw IOException("Не удалось создать директорию: ${parent.path}")
+            throw IOException(
+                "Не удалось создать директорию: ${parent.path}"
+            )
         }
 
         try {
