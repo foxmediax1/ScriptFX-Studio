@@ -69,10 +69,11 @@ enum class WorkspaceTab(val label: String) {
 fun ProjectWorkspace(
     project: ProjectManifest,
     projectRoot: File,
-    onBackToHome: () -> Unit
+    onBackToHome: () -> Unit,
+    initialTab: WorkspaceTab = WorkspaceTab.SCENARIOS
 ) {
-    var tab by remember {
-        mutableStateOf(WorkspaceTab.SCENARIOS)
+    var tab by remember(projectRoot, initialTab) {
+        mutableStateOf(initialTab)
     }
 
     var navigationFileName by remember {
