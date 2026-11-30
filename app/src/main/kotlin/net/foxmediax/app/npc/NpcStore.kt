@@ -10,7 +10,6 @@ import java.io.File
 import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.DirectoryStream
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
@@ -862,33 +861,13 @@ class NpcStore(
         definition: NpcDefinition
     ): List<String> {
 
-        val folder = npcFolder(
-            definition.id,
-            create = false
-        ) ?: return emptyList()
-
-        val customs = safeExistingDirectory(
-            folder,
-            CUSTOMS_DIRECTORY
-        )
-
-        if (customs == null) {
-            val customReferences = listOf(
-                definition.model,
-                definition.animation,
-                definition.texture
-            ).filter {
-                it.startsWith("customs:", ignoreCase = true)
-            }
-
-            return customReferences.map {
-                "Не найдена папка customs для ресурса '$it'."
-            }
-        }
-
         val issues = mutableListOf<String>()
 
-        fun customName(reference: String): String? {
+        fun customName(
+            reference: String,
+            resourceLabel: String
+        ): String? {
+
             if (!reference.startsWith("customs:", ignoreCase = true)) {
                 return null
             }
@@ -898,53 +877,133 @@ class NpcStore(
                 .substringAfterLast('/')
                 .trim()
 
-            return name.takeIf { it.isNotBlank() }
+            if (
+                name.isBlank() ||
+                !Regex("^[a-zA-Z0-9_-]{1,64}$").matches(name)
+            ) {
+                issues +=
+                    "Некорректная ссылка на $resourceLabel: '$reference'."
+
+                return null
+            }
+
+            return name
         }
 
-        customName(definition.model)?.let { name ->
+        // Сначала проверяем существование папок.
+        // Пустая папка или даже отсутствие npc/<id>
+        // не должны скрывать ошибки отдельных ресурсов.
+        val folder = npcFolder(
+            definition.id,
+            create = false
+        )
 
-            val directory = safeExistingDirectory(
-                customs,
+        val customs = folder?.let {
+            safeExistingDirectory(
+                it,
+                CUSTOMS_DIRECTORY
+            )
+        }
+
+        val modelsDirectory = customs?.let {
+            safeExistingDirectory(
+                it,
                 MODEL_DIRECTORY
             )
+        }
 
-            val exists = directory?.let {
-                File(it, "$name.geo.json").isFile ||
-                        File(it, "$name.json").isFile
-            } == true
+        val animationsDirectory = customs?.let {
+            safeExistingDirectory(
+                it,
+                ANIMATION_DIRECTORY
+            )
+        }
+
+        val texturesDirectory = customs?.let {
+            safeExistingDirectory(
+                it,
+                TEXTURE_DIRECTORY
+            )
+        }
+
+        fun containsFile(
+            directory: File?,
+            fileNames: List<String>
+        ): Boolean {
+
+            if (directory == null) {
+                return false
+            }
+
+            for (fileName in fileNames) {
+
+                val candidate = File(
+                    directory,
+                    fileName
+                )
+
+                rejectSymbolicLink(candidate)
+
+                if (candidate.isFile) {
+                    ensureInside(
+                        directory,
+                        candidate
+                    )
+
+                    return true
+                }
+            }
+
+            return false
+        }
+
+        customName(
+            definition.model,
+            "модель"
+        )?.let { name ->
+
+            val exists = containsFile(
+                modelsDirectory,
+                listOf(
+                    "$name.geo.json",
+                    "$name.json"
+                )
+            )
 
             if (!exists) {
                 issues += "Не найдена модель '$name'."
             }
         }
 
-        customName(definition.animation)?.let { name ->
+        customName(
+            definition.animation,
+            "анимацию"
+        )?.let { name ->
 
-            val directory = safeExistingDirectory(
-                customs,
-                ANIMATION_DIRECTORY
+            val exists = containsFile(
+                animationsDirectory,
+                listOf(
+                    "$name.animation.json",
+                    "$name.json"
+                )
             )
-
-            val exists = directory?.let {
-                File(it, "$name.animation.json").isFile ||
-                        File(it, "$name.json").isFile
-            } == true
 
             if (!exists) {
                 issues += "Не найдена анимация '$name'."
             }
         }
 
-        customName(definition.texture)?.let { name ->
+        customName(
+            definition.texture,
+            "текстуру"
+        )?.let { name ->
 
-            val directory = safeExistingDirectory(
-                customs,
-                TEXTURE_DIRECTORY
+            val exists = containsFile(
+                texturesDirectory,
+                listOf(
+                    "$name.png"
+                )
             )
-
-            val exists = directory?.let {
-                File(it, "$name.png").isFile
-            } == true
 
             if (!exists) {
                 issues += "Не найдена текстура '$name'."
@@ -1201,9 +1260,7 @@ class NpcStore(
 
         if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) {
 
-            val children = Files.newDirectoryStream(path)
-
-            children.use { stream ->
+            Files.newDirectoryStream(path).use { stream ->
                 for (child in stream) {
                     deleteWithoutFollowingLinks(
                         child.toFile()
