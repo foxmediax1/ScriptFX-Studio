@@ -10,12 +10,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.foxmediax.app.project.ProjectVersionRetentionService
 import net.foxmediax.app.project.ProjectVersionRestoreService
 import net.foxmediax.app.project.ProjectVersionStore
+import net.foxmediax.app.project.ProjectVersionRetentionSettingsStore
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -37,7 +40,39 @@ fun ProjectVersionsPane(
         ProjectVersionRetentionService(store)
     }
 
+    val retentionSettingsStore = remember {
+        ProjectVersionRetentionSettingsStore()
+    }
+
     val scope = rememberCoroutineScope()
+
+    var retentionSettings by remember {
+        mutableStateOf(ProjectVersionRetentionSettingsStore.Settings())
+    }
+
+    var retentionSettingsLoaded by remember {
+        mutableStateOf(false)
+    }
+
+    var retentionSettingsLoadError by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var showRetentionSettingsDialog by remember {
+        mutableStateOf(false)
+    }
+
+    var keepLatestInput by remember {
+        mutableStateOf("10")
+    }
+
+    var maxArchiveGiBInput by remember {
+        mutableStateOf("5")
+    }
+
+    var retentionSettingsValidationError by remember {
+        mutableStateOf<String?>(null)
+    }
 
     var versions by remember(projectRoot) {
         mutableStateOf<List<ProjectVersionStore.VersionInfo>>(emptyList())
@@ -97,6 +132,33 @@ fun ProjectVersionsPane(
 
     var versionComment by remember {
         mutableStateOf("")
+    }
+
+    // =====================================================
+    // LOAD RETENTION SETTINGS
+    // =====================================================
+
+    LaunchedEffect(retentionSettingsStore) {
+        try {
+            val loaded = withContext(Dispatchers.IO) {
+                retentionSettingsStore.load()
+            }
+
+            retentionSettings = loaded
+            keepLatestInput = loaded.keepLatestCount.toString()
+            maxArchiveGiBInput = (
+                    loaded.maxTotalArchiveBytes /
+                            ProjectVersionRetentionSettingsStore.BYTES_PER_GIB
+                    ).toString()
+
+            retentionSettingsLoaded = true
+            retentionSettingsLoadError = null
+
+        } catch (error: Exception) {
+            retentionSettingsLoaded = false
+            retentionSettingsLoadError = error.message
+                ?: "Не удалось загрузить настройки хранения."
+        }
     }
 
     // =====================================================
@@ -335,10 +397,107 @@ fun ProjectVersionsPane(
     }
 
     // =====================================================
+    // RETENTION SETTINGS
+    // =====================================================
+
+    fun openRetentionSettings() {
+        keepLatestInput = retentionSettings.keepLatestCount.toString()
+        maxArchiveGiBInput = (
+                retentionSettings.maxTotalArchiveBytes /
+                        ProjectVersionRetentionSettingsStore.BYTES_PER_GIB
+                ).toString()
+        retentionSettingsValidationError = null
+        showRetentionSettingsDialog = true
+    }
+
+    fun saveRetentionSettings() {
+        val keepLatest = keepLatestInput.trim().toIntOrNull()
+
+        if (
+            keepLatest == null ||
+            keepLatest !in 1..ProjectVersionRetentionSettingsStore.MAX_KEEP_LATEST_COUNT
+        ) {
+            retentionSettingsValidationError =
+                "Количество версий должно быть от 1 до " +
+                        "${ProjectVersionRetentionSettingsStore.MAX_KEEP_LATEST_COUNT}."
+            return
+        }
+
+        val maxGiB = maxArchiveGiBInput.trim().toLongOrNull()
+
+        if (
+            maxGiB == null ||
+            maxGiB !in ProjectVersionRetentionSettingsStore.MIN_LIMIT_GIB..
+            ProjectVersionRetentionSettingsStore.MAX_LIMIT_GIB
+        ) {
+            retentionSettingsValidationError =
+                "Лимит должен быть от " +
+                        "${ProjectVersionRetentionSettingsStore.MIN_LIMIT_GIB} до " +
+                        "${ProjectVersionRetentionSettingsStore.MAX_LIMIT_GIB} ГиБ."
+            return
+        }
+
+        val maxBytes = try {
+            Math.multiplyExact(
+                maxGiB,
+                ProjectVersionRetentionSettingsStore.BYTES_PER_GIB
+            )
+        } catch (_: ArithmeticException) {
+            retentionSettingsValidationError =
+                "Указанный размер хранилища слишком велик."
+            return
+        }
+
+        val newSettings = try {
+            ProjectVersionRetentionSettingsStore.Settings(
+                keepLatestCount = keepLatest,
+                maxTotalArchiveBytes = maxBytes
+            )
+        } catch (error: IllegalArgumentException) {
+            retentionSettingsValidationError =
+                error.message ?: "Некорректные настройки хранения."
+            return
+        }
+
+        scope.launch {
+            busy = true
+            retentionSettingsValidationError = null
+            errorMessage = null
+
+            try {
+                withContext(Dispatchers.IO) {
+                    retentionSettingsStore.save(newSettings)
+                }
+
+                retentionSettings = newSettings
+                retentionSettingsLoaded = true
+                retentionSettingsLoadError = null
+                retentionPlan = null
+                showRetentionSettingsDialog = false
+
+                statusMessage =
+                    "Настройки хранения сохранены. Автоматическое удаление не запускалось."
+
+            } catch (error: Exception) {
+                retentionSettingsValidationError = error.message
+                    ?: "Не удалось сохранить настройки хранения."
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    // =====================================================
     // PREVIEW RETENTION
     // =====================================================
 
     fun previewRetention() {
+        if (!retentionSettingsLoaded) {
+            errorMessage =
+                "Очистка заблокирована: сначала исправь или сохрани настройки хранения."
+            return
+        }
+
         scope.launch {
             busy = true
             errorMessage = null
@@ -347,7 +506,8 @@ fun ProjectVersionsPane(
             try {
                 val plan = withContext(Dispatchers.IO) {
                     retentionService.createPlan(
-                        projectRoot = projectRoot
+                        projectRoot = projectRoot,
+                        policy = retentionSettings.toPolicy()
                     )
                 }
 
@@ -458,7 +618,16 @@ fun ProjectVersionsPane(
             }
 
             OutlinedButton(
-                enabled = !busy && !loading,
+                enabled = !busy,
+                onClick = {
+                    openRetentionSettings()
+                }
+            ) {
+                Text("Настройки хранения")
+            }
+
+            OutlinedButton(
+                enabled = !busy && !loading && retentionSettingsLoaded,
                 onClick = {
                     previewRetention()
                 }
@@ -498,6 +667,15 @@ fun ProjectVersionsPane(
         recoveryProtectionError?.let { message ->
             Text(
                 text = "Удаление версий заблокировано: $message",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+
+        retentionSettingsLoadError?.let { message ->
+            Text(
+                text = "Настройки хранения не загружены: $message. " +
+                        "Очистка отключена до сохранения корректных настроек.",
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -700,6 +878,139 @@ fun ProjectVersionsPane(
                     }
                 ) {
                     Text("Отмена")
+                }
+            }
+        )
+    }
+
+    // =====================================================
+    // RETENTION SETTINGS DIALOG
+    // =====================================================
+
+    if (showRetentionSettingsDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!busy) {
+                    showRetentionSettingsDialog = false
+                    retentionSettingsValidationError = null
+                }
+            },
+            title = {
+                Text("Политика хранения версий")
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "Эти настройки применяются ко всем проектам Studio. " +
+                                "Сохранение настроек не удаляет архивы автоматически."
+                    )
+
+                    OutlinedTextField(
+                        value = keepLatestInput,
+                        onValueChange = {
+                            keepLatestInput = it.filter(Char::isDigit)
+                            retentionSettingsValidationError = null
+                        },
+                        label = {
+                            Text("Сколько последних версий сохранять")
+                        },
+                        supportingText = {
+                            Text(
+                                "От 1 до " +
+                                        "${ProjectVersionRetentionSettingsStore.MAX_KEEP_LATEST_COUNT}"
+                            )
+                        },
+                        singleLine = true,
+                        enabled = !busy,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number
+                        )
+                    )
+
+                    OutlinedTextField(
+                        value = maxArchiveGiBInput,
+                        onValueChange = {
+                            maxArchiveGiBInput = it.filter(Char::isDigit)
+                            retentionSettingsValidationError = null
+                        },
+                        label = {
+                            Text("Максимальный размер архивов (ГиБ)")
+                        },
+                        supportingText = {
+                            Text(
+                                "От ${ProjectVersionRetentionSettingsStore.MIN_LIMIT_GIB} до " +
+                                        "${ProjectVersionRetentionSettingsStore.MAX_LIMIT_GIB} ГиБ"
+                            )
+                        },
+                        singleLine = true,
+                        enabled = !busy,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number
+                        )
+                    )
+
+                    retentionSettingsLoadError?.let {
+                        Text(
+                            "Предыдущие настройки не удалось прочитать. " +
+                                    "Сохрани новые значения, чтобы заменить повреждённый файл.",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    retentionSettingsValidationError?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        saveRetentionSettings()
+                    }
+                ) {
+                    Text(
+                        if (busy) "Сохранение…" else "Сохранить"
+                    )
+                }
+            },
+            dismissButton = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            keepLatestInput =
+                                ProjectVersionRetentionSettingsStore.Settings()
+                                    .keepLatestCount.toString()
+                            maxArchiveGiBInput = (
+                                    ProjectVersionRetentionSettingsStore.Settings()
+                                        .maxTotalArchiveBytes /
+                                            ProjectVersionRetentionSettingsStore.BYTES_PER_GIB
+                                    ).toString()
+                            retentionSettingsValidationError = null
+                        }
+                    ) {
+                        Text("По умолчанию")
+                    }
+
+                    TextButton(
+                        enabled = !busy,
+                        onClick = {
+                            showRetentionSettingsDialog = false
+                            retentionSettingsValidationError = null
+                        }
+                    ) {
+                        Text("Отмена")
+                    }
                 }
             }
         )
