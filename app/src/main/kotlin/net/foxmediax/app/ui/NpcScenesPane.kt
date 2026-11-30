@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -18,6 +17,7 @@ import net.foxmediax.app.npc.NpcDefinition
 import net.foxmediax.app.npc.NpcMode
 import net.foxmediax.app.npc.NpcScene
 import net.foxmediax.app.npc.NpcScenePlacement
+import net.foxmediax.app.npc.NpcSceneScenarioGenerator
 import net.foxmediax.app.npc.NpcSceneStore
 import net.foxmediax.app.npc.NpcStore
 import java.io.File
@@ -38,27 +38,21 @@ fun NpcScenesPane(
     var scenes by remember(projectRoot) {
         mutableStateOf(emptyList<NpcScene>())
     }
-
     var npcDefinitions by remember(projectRoot) {
         mutableStateOf(emptyList<NpcDefinition>())
     }
-
     var selectedScene by remember(projectRoot) {
         mutableStateOf<NpcScene?>(null)
     }
-
     var selectedPlacementIndex by remember(projectRoot) {
         mutableIntStateOf(-1)
     }
-
     var selectedNpcToAdd by remember(projectRoot) {
         mutableStateOf("")
     }
-
     var status by remember(projectRoot) {
         mutableStateOf("Редактор сцен NPC готов.")
     }
-
     var statusIsError by remember(projectRoot) {
         mutableStateOf(false)
     }
@@ -66,15 +60,12 @@ fun NpcScenesPane(
     var showCreateDialog by remember {
         mutableStateOf(false)
     }
-
     var showDeleteDialog by remember {
         mutableStateOf(false)
     }
-
     var newSceneId by remember {
         mutableStateOf("")
     }
-
     var newSceneName by remember {
         mutableStateOf("")
     }
@@ -140,7 +131,6 @@ fun NpcScenesPane(
 
         val updated = current.placements.toMutableList()
         updated[selectedPlacementIndex] = transform(placement)
-
         selectedScene = current.copy(placements = updated)
     }
 
@@ -150,9 +140,7 @@ fun NpcScenesPane(
             .replace(Regex("[^a-z0-9_-]"), "_")
             .trim('_', '-')
 
-        val name = newSceneName.trim().ifBlank {
-            id
-        }
+        val name = newSceneName.trim().ifBlank { id }
 
         if (id.isBlank()) {
             setStatus("Укажи корректный ID сцены.", true)
@@ -184,7 +172,6 @@ fun NpcScenesPane(
         showCreateDialog = false
         newSceneId = ""
         newSceneName = ""
-
         setStatus("Создана новая сцена. Не забудь сохранить её.")
     }
 
@@ -205,10 +192,7 @@ fun NpcScenesPane(
         }
 
         if (current.placements.any { it.npcId == npc.id }) {
-            setStatus(
-                "NPC '${npc.id}' уже размещён в этой сцене.",
-                true
-            )
+            setStatus("NPC '${npc.id}' уже размещён в этой сцене.", true)
             return
         }
 
@@ -221,9 +205,7 @@ fun NpcScenesPane(
         selectedScene = current.copy(
             placements = current.placements + placement
         )
-
         selectedPlacementIndex = current.placements.size
-
         setStatus("NPC '${npc.displayName}' добавлен в сцену.")
     }
 
@@ -239,18 +221,14 @@ fun NpcScenesPane(
 
         selectedScene = current.copy(placements = updated)
         selectedPlacementIndex = -1
-
         setStatus("NPC '${removed.npcId}' удалён из сцены.")
     }
 
     fun saveScene() {
         val current = selectedScene ?: return
+        val knownNpcIds = npcDefinitions.map { it.id }.toSet()
 
-        val issues = sceneStore.validate(
-            current,
-            npcDefinitions.map { it.id }.toSet()
-        )
-
+        val issues = sceneStore.validate(current, knownNpcIds)
         if (issues.isNotEmpty()) {
             setStatus(
                 "Сохранение отменено: ${issues.joinToString(" ")}",
@@ -267,6 +245,53 @@ fun NpcScenesPane(
         } catch (error: Exception) {
             setStatus(
                 "Ошибка сохранения сцены: ${error.message}",
+                true
+            )
+        }
+    }
+
+    fun generateScenario() {
+        val current = selectedScene ?: run {
+            setStatus("Сначала выбери сцену NPC.", true)
+            return
+        }
+
+        val knownNpcIds = npcDefinitions.map { it.id }.toSet()
+        val issues = sceneStore.validate(current, knownNpcIds)
+
+        if (issues.isNotEmpty()) {
+            setStatus(
+                "Генерация отменена: ${issues.joinToString(" ")}",
+                true
+            )
+            return
+        }
+
+        try {
+            // Сначала сохраняем исходную сцену, чтобы она соответствовала
+            // созданному игровому сценарию.
+            sceneStore.save(current)
+
+            val generatedFile = NpcSceneScenarioGenerator.generate(
+                projectRoot = projectRoot,
+                scene = current,
+                knownNpcIds = knownNpcIds
+            )
+
+            scenes = sceneStore.list()
+            selectedScene = sceneStore.get(current.id) ?: current
+
+            val relativePath = runCatching {
+                generatedFile.relativeTo(projectRoot).invariantSeparatorsPath
+            }.getOrDefault(generatedFile.absolutePath)
+
+            setStatus(
+                "Сценарий создан: $relativePath. " +
+                        "Он появится в предпросмотре экспорта."
+            )
+        } catch (error: Exception) {
+            setStatus(
+                "Не удалось создать сценарий: ${error.message}",
                 true
             )
         }
@@ -298,10 +323,7 @@ fun NpcScenesPane(
         npcDefinitions.firstOrNull { it.id == current.npcId }
     }
 
-    val validationIssues = remember(
-        selectedScene,
-        npcDefinitions
-    ) {
+    val validationIssues = remember(selectedScene, npcDefinitions) {
         selectedScene?.let {
             sceneStore.validate(
                 it,
@@ -310,10 +332,7 @@ fun NpcScenesPane(
         }.orEmpty()
     }
 
-    val generatedScript = remember(
-        selectedScene,
-        validationIssues
-    ) {
+    val generatedScript = remember(selectedScene, validationIssues) {
         val current = selectedScene
 
         if (current == null || validationIssues.isNotEmpty()) {
@@ -332,20 +351,13 @@ fun NpcScenesPane(
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // LEFT: SCENES
+        // Левая колонка: список сцен.
         Column(
             modifier = Modifier
                 .width(225.dp)
                 .fillMaxHeight()
-                .background(
-                    StudioColors.Surface,
-                    RoundedCornerShape(10.dp)
-                )
-                .border(
-                    1.dp,
-                    StudioColors.Border,
-                    RoundedCornerShape(10.dp)
-                )
+                .background(StudioColors.Surface, RoundedCornerShape(10.dp))
+                .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
                 .padding(10.dp)
         ) {
             Row(
@@ -372,7 +384,6 @@ fun NpcScenesPane(
             }
 
             HorizontalDivider(color = StudioColors.Border)
-
             Spacer(Modifier.height(8.dp))
 
             if (scenes.isEmpty()) {
@@ -396,11 +407,8 @@ fun NpcScenesPane(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(
-                                    if (active) {
-                                        StudioColors.AccentSoft
-                                    } else {
-                                        Color.Transparent
-                                    },
+                                    if (active) StudioColors.AccentSoft
+                                    else Color.Transparent,
                                     RoundedCornerShape(7.dp)
                                 )
                                 .clickable {
@@ -418,13 +426,11 @@ fun NpcScenesPane(
                                 },
                                 style = MaterialTheme.typography.labelLarge
                             )
-
                             Text(
                                 scene.id,
                                 color = StudioColors.TextMuted,
                                 style = MaterialTheme.typography.labelSmall
                             )
-
                             Text(
                                 "NPC: ${scene.placements.size}",
                                 color = StudioColors.TextMuted,
@@ -453,20 +459,13 @@ fun NpcScenesPane(
             }
         }
 
-        // CENTER: PLACEMENTS
+        // Центральная колонка: размещения NPC и генерация сценария.
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .background(
-                    StudioColors.Surface,
-                    RoundedCornerShape(10.dp)
-                )
-                .border(
-                    1.dp,
-                    StudioColors.Border,
-                    RoundedCornerShape(10.dp)
-                )
+                .background(StudioColors.Surface, RoundedCornerShape(10.dp))
+                .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
                 .padding(12.dp)
         ) {
             Row(
@@ -531,13 +530,9 @@ fun NpcScenesPane(
                             mutableStateOf(false)
                         }
 
-                        Box(
-                            modifier = Modifier.weight(1f)
-                        ) {
+                        Box(modifier = Modifier.weight(1f)) {
                             OutlinedButton(
-                                onClick = {
-                                    npcMenuExpanded = true
-                                },
+                                onClick = { npcMenuExpanded = true },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
@@ -621,18 +616,14 @@ fun NpcScenesPane(
                             val npc = npcDefinitions.firstOrNull {
                                 it.id == item.npcId
                             }
-
                             val active = selectedPlacementIndex == index
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(
-                                        if (active) {
-                                            StudioColors.AccentSoft
-                                        } else {
-                                            StudioColors.SurfaceAlt
-                                        },
+                                        if (active) StudioColors.AccentSoft
+                                        else StudioColors.SurfaceAlt,
                                         RoundedCornerShape(7.dp)
                                     )
                                     .clickable {
@@ -641,9 +632,7 @@ fun NpcScenesPane(
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(
-                                    modifier = Modifier.weight(1f)
-                                ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         npc?.displayName ?: item.npcId,
                                         color = if (active) {
@@ -653,7 +642,6 @@ fun NpcScenesPane(
                                         },
                                         style = MaterialTheme.typography.labelLarge
                                     )
-
                                     Text(
                                         "${item.npcId} • ${item.dimension} • " +
                                                 "${item.x}, ${item.y}, ${item.z}",
@@ -686,7 +674,7 @@ fun NpcScenesPane(
                     readOnly = true,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 90.dp, max = 170.dp),
+                        .heightIn(min = 90.dp, max = 150.dp),
                     placeholder = {
                         Text(
                             if (validationIssues.isNotEmpty()) {
@@ -697,6 +685,24 @@ fun NpcScenesPane(
                         )
                     },
                     textStyle = MaterialTheme.typography.bodySmall
+                )
+
+                Spacer(Modifier.height(8.dp))
+
+                Button(
+                    onClick = ::generateScenario,
+                    enabled = generatedScript.isNotBlank() &&
+                            validationIssues.isEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Сохранить сцену и создать сценарий .sfxs")
+                }
+
+                Text(
+                    "Файл будет создан в scenarios/npc_scene_${scene.id}.sfxs. " +
+                            "Существующий файл не перезаписывается.",
+                    color = StudioColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall
                 )
             } ?: run {
                 Box(
@@ -713,20 +719,13 @@ fun NpcScenesPane(
             }
         }
 
-        // RIGHT: PLACEMENT PROPERTIES
+        // Правая колонка: свойства выбранного NPC.
         Column(
             modifier = Modifier
                 .width(315.dp)
                 .fillMaxHeight()
-                .background(
-                    StudioColors.Surface,
-                    RoundedCornerShape(10.dp)
-                )
-                .border(
-                    1.dp,
-                    StudioColors.Border,
-                    RoundedCornerShape(10.dp)
-                )
+                .background(StudioColors.Surface, RoundedCornerShape(10.dp))
+                .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
                 .padding(12.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -756,43 +755,33 @@ fun NpcScenesPane(
                     style = MaterialTheme.typography.labelSmall
                 )
 
-                SceneField("X", placement.x.toString()) {
-                    it.toDoubleOrNull()?.let { value ->
-                        updatePlacement { current ->
-                            current.copy(x = value)
-                        }
+                SceneField("X", placement.x.toString()) { value ->
+                    value.toDoubleOrNull()?.let { number ->
+                        updatePlacement { it.copy(x = number) }
                     }
                 }
 
-                SceneField("Y", placement.y.toString()) {
-                    it.toDoubleOrNull()?.let { value ->
-                        updatePlacement { current ->
-                            current.copy(y = value)
-                        }
+                SceneField("Y", placement.y.toString()) { value ->
+                    value.toDoubleOrNull()?.let { number ->
+                        updatePlacement { it.copy(y = number) }
                     }
                 }
 
-                SceneField("Z", placement.z.toString()) {
-                    it.toDoubleOrNull()?.let { value ->
-                        updatePlacement { current ->
-                            current.copy(z = value)
-                        }
+                SceneField("Z", placement.z.toString()) { value ->
+                    value.toDoubleOrNull()?.let { number ->
+                        updatePlacement { it.copy(z = number) }
                     }
                 }
 
-                SceneField("Yaw — поворот", placement.yaw.toString()) {
-                    it.toFloatOrNull()?.let { value ->
-                        updatePlacement { current ->
-                            current.copy(yaw = value)
-                        }
+                SceneField("Yaw — поворот", placement.yaw.toString()) { value ->
+                    value.toFloatOrNull()?.let { number ->
+                        updatePlacement { it.copy(yaw = number) }
                     }
                 }
 
-                SceneField("Pitch — наклон", placement.pitch.toString()) {
-                    it.toFloatOrNull()?.let { value ->
-                        updatePlacement { current ->
-                            current.copy(pitch = value)
-                        }
+                SceneField("Pitch — наклон", placement.pitch.toString()) { value ->
+                    value.toFloatOrNull()?.let { number ->
+                        updatePlacement { it.copy(pitch = number) }
                     }
                 }
 
@@ -811,8 +800,8 @@ fun NpcScenesPane(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                updatePlacement { current ->
-                                    current.copy(dimension = id)
+                                updatePlacement {
+                                    it.copy(dimension = id)
                                 }
                             },
                         verticalAlignment = Alignment.CenterVertically
@@ -820,12 +809,11 @@ fun NpcScenesPane(
                         RadioButton(
                             selected = placement.dimension == id,
                             onClick = {
-                                updatePlacement { current ->
-                                    current.copy(dimension = id)
+                                updatePlacement {
+                                    it.copy(dimension = id)
                                 }
                             }
                         )
-
                         Text(
                             label,
                             color = StudioColors.Text,
@@ -834,13 +822,8 @@ fun NpcScenesPane(
                     }
                 }
 
-                SceneField(
-                    "Анимация",
-                    placement.animation
-                ) {
-                    updatePlacement { current ->
-                        current.copy(animation = it)
-                    }
+                SceneField("Анимация", placement.animation) { value ->
+                    updatePlacement { it.copy(animation = value) }
                 }
 
                 Text(
@@ -854,8 +837,8 @@ fun NpcScenesPane(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                updatePlacement { current ->
-                                    current.copy(mode = mode.id)
+                                updatePlacement {
+                                    it.copy(mode = mode.id)
                                 }
                             },
                         verticalAlignment = Alignment.CenterVertically
@@ -863,12 +846,11 @@ fun NpcScenesPane(
                         RadioButton(
                             selected = placement.mode == mode.id,
                             onClick = {
-                                updatePlacement { current ->
-                                    current.copy(mode = mode.id)
+                                updatePlacement {
+                                    it.copy(mode = mode.id)
                                 }
                             }
                         )
-
                         Text(
                             mode.label,
                             color = StudioColors.Text,
@@ -950,7 +932,6 @@ fun NpcScenesPane(
                             newSceneId = it.lowercase(Locale.ROOT)
                         }
                     )
-
                     SceneField(
                         label = "Название",
                         value = newSceneName,
