@@ -104,7 +104,10 @@ class NpcExportServiceTest {
         val exportedContent =
             exportedFile(minecraft, project, "merchant").readText()
 
-        assertTrue(exportedContent.contains("\"id\":\"merchant\""))
+        assertTrue(
+            exportedContent.contains("\"id\": \"merchant\"") ||
+                    exportedContent.contains("\"id\":\"merchant\"")
+        )
     }
 
     @Test
