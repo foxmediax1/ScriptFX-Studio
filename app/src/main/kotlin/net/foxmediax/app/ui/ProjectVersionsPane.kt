@@ -5,20 +5,21 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.foxmediax.app.project.ProjectVersionMaintenanceHistoryStore
 import net.foxmediax.app.project.ProjectVersionRetentionService
+import net.foxmediax.app.project.ProjectVersionRetentionSettingsStore
 import net.foxmediax.app.project.ProjectVersionRestoreService
 import net.foxmediax.app.project.ProjectVersionStore
-import net.foxmediax.app.project.ProjectVersionRetentionSettingsStore
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -44,10 +45,20 @@ fun ProjectVersionsPane(
         ProjectVersionRetentionSettingsStore()
     }
 
+    val maintenanceHistoryStore = remember {
+        ProjectVersionMaintenanceHistoryStore()
+    }
+
     val scope = rememberCoroutineScope()
 
+    // =====================================================
+    // SETTINGS STATE
+    // =====================================================
+
     var retentionSettings by remember {
-        mutableStateOf(ProjectVersionRetentionSettingsStore.Settings())
+        mutableStateOf(
+            ProjectVersionRetentionSettingsStore.Settings()
+        )
     }
 
     var retentionSettingsLoaded by remember {
@@ -74,8 +85,36 @@ fun ProjectVersionsPane(
         mutableStateOf<String?>(null)
     }
 
+    // =====================================================
+    // HISTORY STATE
+    // =====================================================
+
+    var maintenanceHistory by remember(projectRoot) {
+        mutableStateOf(
+            emptyList<ProjectVersionMaintenanceHistoryStore.Entry>()
+        )
+    }
+
+    var maintenanceHistoryError by remember(projectRoot) {
+        mutableStateOf<String?>(null)
+    }
+
+    var maintenanceHistoryWarning by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var showMaintenanceHistoryDialog by remember {
+        mutableStateOf(false)
+    }
+
+    // =====================================================
+    // VERSION STATE
+    // =====================================================
+
     var versions by remember(projectRoot) {
-        mutableStateOf<List<ProjectVersionStore.VersionInfo>>(emptyList())
+        mutableStateOf(
+            emptyList<ProjectVersionStore.VersionInfo>()
+        )
     }
 
     var protectedVersionIds by remember(projectRoot) {
@@ -105,6 +144,10 @@ fun ProjectVersionsPane(
     var statusMessage by remember {
         mutableStateOf<String?>(null)
     }
+
+    // =====================================================
+    // DIALOG STATE
+    // =====================================================
 
     var showCreateDialog by remember {
         mutableStateOf(false)
@@ -145,7 +188,10 @@ fun ProjectVersionsPane(
             }
 
             retentionSettings = loaded
-            keepLatestInput = loaded.keepLatestCount.toString()
+
+            keepLatestInput =
+                loaded.keepLatestCount.toString()
+
             maxArchiveGiBInput = (
                     loaded.maxTotalArchiveBytes /
                             ProjectVersionRetentionSettingsStore.BYTES_PER_GIB
@@ -156,18 +202,18 @@ fun ProjectVersionsPane(
 
         } catch (error: Exception) {
             retentionSettingsLoaded = false
+
             retentionSettingsLoadError = error.message
                 ?: "Не удалось загрузить настройки хранения."
         }
     }
 
     // =====================================================
-    // LOAD VERSIONS AND RECOVERY PROTECTION
+    // LOAD VERSION LIST
     // =====================================================
 
     LaunchedEffect(projectRoot, refreshKey) {
         loading = true
-        errorMessage = null
 
         try {
             val result = withContext(Dispatchers.IO) {
@@ -205,6 +251,8 @@ fun ProjectVersionsPane(
             protectedVersionIds = result.second
             recoveryProtectionError = result.third
 
+            errorMessage = null
+
         } catch (error: Exception) {
             errorMessage = error.message
                 ?: "Не удалось загрузить версии проекта."
@@ -214,11 +262,30 @@ fun ProjectVersionsPane(
     }
 
     // =====================================================
-// AUTOMATIC RETENTION CHECK
-// =====================================================
+    // LOAD MAINTENANCE HISTORY
+    // =====================================================
+
+    LaunchedEffect(projectRoot, refreshKey) {
+        try {
+            maintenanceHistory = withContext(Dispatchers.IO) {
+                maintenanceHistoryStore.load(projectRoot)
+            }
+
+            maintenanceHistoryError = null
+
+        } catch (error: Exception) {
+            maintenanceHistoryError = error.message
+                ?: "Не удалось загрузить историю обслуживания."
+        }
+    }
+
+    // =====================================================
+    // AUTOMATIC RETENTION CHECK
+    // =====================================================
 
     suspend fun checkRetentionAfterNewVersion(
-        operationMessage: String
+        operationMessage: String,
+        trigger: ProjectVersionMaintenanceHistoryStore.Trigger
     ) {
         if (!retentionSettingsLoaded) {
             statusMessage =
@@ -236,6 +303,28 @@ fun ProjectVersionsPane(
             }
 
             val plan = result.plan
+
+            // Сохраняем результат проверки.
+            // Ошибка истории не отменяет проверку политики.
+
+            try {
+                withContext(Dispatchers.IO) {
+                    maintenanceHistoryStore.recordPolicyCheck(
+                        projectRoot = projectRoot,
+                        check = result,
+                        trigger = trigger
+                    )
+                }
+
+                maintenanceHistoryWarning = null
+                refreshKey++
+
+            } catch (historyError: Exception) {
+                maintenanceHistoryWarning =
+                    "Проверка политики выполнена, но запись истории " +
+                            "не сохранена: " +
+                            (historyError.message ?: "неизвестная ошибка")
+            }
 
             if (result.requiresUserReview) {
                 retentionPlan = plan
@@ -284,6 +373,8 @@ fun ProjectVersionsPane(
             return
         }
 
+        if (busy) return
+
         scope.launch {
             busy = true
             errorMessage = null
@@ -301,10 +392,14 @@ fun ProjectVersionsPane(
                 showCreateDialog = false
                 versionName = ""
                 versionComment = ""
+
                 refreshKey++
 
                 checkRetentionAfterNewVersion(
-                    "Версия «${created.name}» успешно создана."
+                    operationMessage =
+                        "Версия «${created.name}» успешно создана.",
+                    trigger =
+                        ProjectVersionMaintenanceHistoryStore.Trigger.VERSION_CREATED
                 )
 
             } catch (error: Exception) {
@@ -323,6 +418,8 @@ fun ProjectVersionsPane(
     fun verifyVersion(
         version: ProjectVersionStore.VersionInfo
     ) {
+        if (busy) return
+
         scope.launch {
             busy = true
             errorMessage = null
@@ -359,6 +456,8 @@ fun ProjectVersionsPane(
     fun restoreVersion(
         version: ProjectVersionStore.VersionInfo
     ) {
+        if (busy) return
+
         scope.launch {
             busy = true
             errorMessage = null
@@ -376,9 +475,12 @@ fun ProjectVersionsPane(
                 refreshKey++
 
                 checkRetentionAfterNewVersion(
-                    "Восстановлено файлов: ${result.restoredFiles}. " +
-                            "Создана автоматическая резервная версия: " +
-                            "«${result.backupVersion.name}»."
+                    operationMessage =
+                        "Восстановлено файлов: ${result.restoredFiles}. " +
+                                "Создана автоматическая резервная версия: " +
+                                "«${result.backupVersion.name}».",
+                    trigger =
+                        ProjectVersionMaintenanceHistoryStore.Trigger.VERSION_RESTORED
                 )
 
             } catch (error: Exception) {
@@ -402,6 +504,7 @@ fun ProjectVersionsPane(
     fun deleteVersion(
         version: ProjectVersionStore.VersionInfo
     ) {
+        if (busy) return
 
         if (recoveryProtectionError != null) {
             errorMessage =
@@ -423,22 +526,68 @@ fun ProjectVersionsPane(
             statusMessage = null
 
             try {
-                val deleted = withContext(Dispatchers.IO) {
-                    store.deleteVersion(
+                // Получаем реальные значения непосредственно перед удалением.
+
+                val deletion = withContext(Dispatchers.IO) {
+                    val before = store.listVersions(projectRoot)
+
+                    val beforeBytes = sumArchiveSizes(before)
+
+                    val removed = store.deleteVersion(
                         projectRoot,
                         version.id
+                    )
+
+                    val after = store.listVersions(projectRoot)
+
+                    val afterBytes = sumArchiveSizes(after)
+
+                    Triple(
+                        removed,
+                        VersionStorageSnapshot(
+                            count = before.size,
+                            bytes = beforeBytes
+                        ),
+                        VersionStorageSnapshot(
+                            count = after.size,
+                            bytes = afterBytes
+                        )
                     )
                 }
 
                 pendingDelete = null
 
-                if (deleted) {
+                if (deletion.first) {
+
+                    // Ошибка истории не отменяет успешное удаление.
+
+                    try {
+                        withContext(Dispatchers.IO) {
+                            maintenanceHistoryStore.recordManualDeletion(
+                                projectRoot = projectRoot,
+                                version = version,
+                                versionCountBefore = deletion.second.count,
+                                archiveBytesBefore = deletion.second.bytes,
+                                versionCountAfter = deletion.third.count,
+                                archiveBytesAfter = deletion.third.bytes
+                            )
+                        }
+
+                        maintenanceHistoryWarning = null
+
+                    } catch (historyError: Exception) {
+                        maintenanceHistoryWarning =
+                            "Версия удалена, но запись истории не сохранена: " +
+                                    (historyError.message ?: "неизвестная ошибка")
+                    }
+
                     statusMessage =
                         "Версия «${version.name}» удалена."
+
                     refreshKey++
+
                 } else {
-                    errorMessage =
-                        "Версия больше не существует."
+                    errorMessage = "Версия больше не существует."
                     refreshKey++
                 }
 
@@ -461,11 +610,14 @@ fun ProjectVersionsPane(
     // =====================================================
 
     fun openRetentionSettings() {
-        keepLatestInput = retentionSettings.keepLatestCount.toString()
+        keepLatestInput =
+            retentionSettings.keepLatestCount.toString()
+
         maxArchiveGiBInput = (
                 retentionSettings.maxTotalArchiveBytes /
                         ProjectVersionRetentionSettingsStore.BYTES_PER_GIB
                 ).toString()
+
         retentionSettingsValidationError = null
         showRetentionSettingsDialog = true
     }
@@ -519,6 +671,8 @@ fun ProjectVersionsPane(
             return
         }
 
+        if (busy) return
+
         scope.launch {
             busy = true
             retentionSettingsValidationError = null
@@ -532,15 +686,18 @@ fun ProjectVersionsPane(
                 retentionSettings = newSettings
                 retentionSettingsLoaded = true
                 retentionSettingsLoadError = null
+
                 retentionPlan = null
                 showRetentionSettingsDialog = false
 
                 statusMessage =
-                    "Настройки хранения сохранены. Автоматическое удаление не запускалось."
+                    "Настройки хранения сохранены. " +
+                            "Автоматическое удаление не запускалось."
 
             } catch (error: Exception) {
-                retentionSettingsValidationError = error.message
-                    ?: "Не удалось сохранить настройки хранения."
+                retentionSettingsValidationError =
+                    error.message
+                        ?: "Не удалось сохранить настройки хранения."
             } finally {
                 busy = false
             }
@@ -552,9 +709,11 @@ fun ProjectVersionsPane(
     // =====================================================
 
     fun previewRetention() {
+        if (busy) return
+
         if (!retentionSettingsLoaded) {
             errorMessage =
-                "Очистка заблокирована: сначала исправь или сохрани настройки хранения."
+                "Очистка заблокирована: настройки хранения недоступны."
             return
         }
 
@@ -590,6 +749,8 @@ fun ProjectVersionsPane(
     fun applyRetention() {
         val approvedPlan = retentionPlan ?: return
 
+        if (busy) return
+
         scope.launch {
             busy = true
             errorMessage = null
@@ -603,12 +764,32 @@ fun ProjectVersionsPane(
                     )
                 }
 
+                // Записываем операцию отдельно от механизма удаления.
+
+                try {
+                    withContext(Dispatchers.IO) {
+                        maintenanceHistoryStore.recordCleanup(
+                            projectRoot = projectRoot,
+                            approvedPlan = approvedPlan,
+                            result = result
+                        )
+                    }
+
+                    maintenanceHistoryWarning = null
+
+                } catch (historyError: Exception) {
+                    maintenanceHistoryWarning =
+                        "Очистка выполнена, но запись истории не сохранена: " +
+                                (historyError.message ?: "неизвестная ошибка")
+                }
+
                 showRetentionDialog = false
                 retentionPlan = null
 
-                val message = buildString {
+                statusMessage = buildString {
                     append("Очистка завершена. Удалено версий: ")
                     append(result.deletedCount)
+
                     append(". Освобождено: ")
                     append(formatArchiveSize(result.releasedBytes))
                     append(".")
@@ -629,7 +810,6 @@ fun ProjectVersionsPane(
                     }
                 }
 
-                statusMessage = message
                 refreshKey++
 
             } catch (error: Exception) {
@@ -656,10 +836,13 @@ fun ProjectVersionsPane(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
 
+        // =================================================
+        // HEADER
+        // =================================================
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Column(
                 modifier = Modifier.weight(1f),
@@ -675,24 +858,6 @@ fun ProjectVersionsPane(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall
                 )
-            }
-
-            OutlinedButton(
-                enabled = !busy,
-                onClick = {
-                    openRetentionSettings()
-                }
-            ) {
-                Text("Настройки хранения")
-            }
-
-            OutlinedButton(
-                enabled = !busy && !loading && retentionSettingsLoaded,
-                onClick = {
-                    previewRetention()
-                }
-            ) {
-                Text("Очистка старых")
             }
 
             Button(
@@ -714,6 +879,39 @@ fun ProjectVersionsPane(
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    showMaintenanceHistoryDialog = true
+                }
+            ) {
+                Text("История")
+            }
+
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    openRetentionSettings()
+                }
+            ) {
+                Text("Настройки хранения")
+            }
+
+            OutlinedButton(
+                enabled = !busy && !loading && retentionSettingsLoaded,
+                onClick = {
+                    previewRetention()
+                }
+            ) {
+                Text("Очистка старых")
+            }
+        }
+
         HorizontalDivider()
 
         Text(
@@ -723,6 +921,10 @@ fun ProjectVersionsPane(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall
         )
+
+        // =================================================
+        // WARNINGS AND ERRORS
+        // =================================================
 
         recoveryProtectionError?.let { message ->
             Text(
@@ -741,6 +943,22 @@ fun ProjectVersionsPane(
             )
         }
 
+        maintenanceHistoryError?.let { message ->
+            Text(
+                text = "История обслуживания недоступна: $message",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        maintenanceHistoryWarning?.let { message ->
+            Text(
+                text = message,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
         errorMessage?.let {
             Text(
                 text = it,
@@ -756,6 +974,10 @@ fun ProjectVersionsPane(
                 style = MaterialTheme.typography.bodyMedium
             )
         }
+
+        // =================================================
+        // VERSION LIST
+        // =================================================
 
         when {
             loading -> {
@@ -836,6 +1058,10 @@ fun ProjectVersionsPane(
             }
         }
 
+        // =================================================
+        // FOOTER
+        // =================================================
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -852,11 +1078,7 @@ fun ProjectVersionsPane(
 
                 Text(
                     "Общий объём архивов: ${
-                        formatArchiveSize(
-                            versions.sumOf {
-                                it.archiveSize.coerceAtLeast(0L)
-                            }
-                        )
+                        formatArchiveSize(sumArchiveSizes(versions))
                     }",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelSmall
@@ -877,13 +1099,15 @@ fun ProjectVersionsPane(
     }
 
     // =====================================================
-    // CREATE DIALOG
+    // CREATE VERSION DIALOG
     // =====================================================
 
     if (showCreateDialog) {
         AlertDialog(
             onDismissRequest = {
-                if (!busy) showCreateDialog = false
+                if (!busy) {
+                    showCreateDialog = false
+                }
             },
             title = {
                 Text("Создание версии")
@@ -1048,14 +1272,17 @@ fun ProjectVersionsPane(
                     TextButton(
                         enabled = !busy,
                         onClick = {
-                            keepLatestInput =
+                            val defaults =
                                 ProjectVersionRetentionSettingsStore.Settings()
-                                    .keepLatestCount.toString()
+
+                            keepLatestInput =
+                                defaults.keepLatestCount.toString()
+
                             maxArchiveGiBInput = (
-                                    ProjectVersionRetentionSettingsStore.Settings()
-                                        .maxTotalArchiveBytes /
+                                    defaults.maxTotalArchiveBytes /
                                             ProjectVersionRetentionSettingsStore.BYTES_PER_GIB
                                     ).toString()
+
                             retentionSettingsValidationError = null
                         }
                     ) {
@@ -1071,6 +1298,111 @@ fun ProjectVersionsPane(
                     ) {
                         Text("Отмена")
                     }
+                }
+            }
+        )
+    }
+
+    // =====================================================
+    // MAINTENANCE HISTORY DIALOG
+    // =====================================================
+
+    if (showMaintenanceHistoryDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showMaintenanceHistoryDialog = false
+            },
+            title = {
+                Text("История обслуживания версий")
+            },
+            text = {
+                when {
+                    maintenanceHistoryError != null -> {
+                        Text(
+                            "Не удалось прочитать историю: " +
+                                    maintenanceHistoryError
+                        )
+                    }
+
+                    maintenanceHistory.isEmpty() -> {
+                        Text(
+                            "Записей пока нет. Здесь будут отображаться " +
+                                    "проверки политики хранения, ручные удаления " +
+                                    "и подтверждённые операции очистки."
+                        )
+                    }
+
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.heightIn(max = 480.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(
+                                items = maintenanceHistory,
+                                key = { it.id }
+                            ) { entry ->
+
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        entry.operation.displayName(),
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+
+                                    Text(
+                                        "${formatMaintenanceDate(entry.timestampMillis)} " +
+                                                "• ${entry.trigger.displayName()}",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+
+                                    Text(
+                                        entry.reason,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+
+                                    Text(
+                                        "Версий: ${entry.versionCountBefore} → " +
+                                                "${entry.versionCountAfter}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+
+                                    Text(
+                                        "Кандидатов: ${entry.candidateVersionCount}; " +
+                                                "удалено: ${entry.deletedVersionCount}; " +
+                                                "пропущено: ${entry.skippedVersionCount}",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+
+                                    Text(
+                                        "Архивы: ${formatArchiveSize(entry.archiveBytesBefore)} → " +
+                                                "${formatArchiveSize(entry.archiveBytesAfter)}",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+
+                                    Text(
+                                        "Освобождено: ${formatArchiveSize(entry.bytesReleased)}; " +
+                                                "защищено: ${entry.protectedVersionCount}",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+
+                                    HorizontalDivider()
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showMaintenanceHistoryDialog = false
+                    }
+                ) {
+                    Text("Закрыть")
                 }
             }
         )
@@ -1097,7 +1429,6 @@ fun ProjectVersionsPane(
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-
                     Text(
                         "Политика хранения",
                         style = MaterialTheme.typography.titleSmall
@@ -1127,9 +1458,7 @@ fun ProjectVersionsPane(
                     )
 
                     Text(
-                        "Общий объём: ${
-                            formatArchiveSize(plan.totalArchiveBytes)
-                        }"
+                        "Общий объём: ${formatArchiveSize(plan.totalArchiveBytes)}"
                     )
 
                     Text(
@@ -1149,9 +1478,7 @@ fun ProjectVersionsPane(
                     )
 
                     Text(
-                        "Освободится: ${
-                            formatArchiveSize(plan.bytesToRelease)
-                        }"
+                        "Освободится: ${formatArchiveSize(plan.bytesToRelease)}"
                     )
 
                     Text(
@@ -1159,9 +1486,8 @@ fun ProjectVersionsPane(
                     )
 
                     Text(
-                        "Останется архивов на: ${
-                            formatArchiveSize(plan.projectedArchiveBytes)
-                        }"
+                        "Останется архивов на: " +
+                                formatArchiveSize(plan.projectedArchiveBytes)
                     )
 
                     if (plan.versionsToDelete.isNotEmpty()) {
@@ -1173,7 +1499,7 @@ fun ProjectVersionsPane(
                         )
 
                         plan.versionsToDelete
-                            .take(6)
+                            .take(10)
                             .forEach { version ->
                                 Text(
                                     "• ${version.name} — " +
@@ -1182,9 +1508,9 @@ fun ProjectVersionsPane(
                                 )
                             }
 
-                        if (plan.versionsToDelete.size > 6) {
+                        if (plan.versionsToDelete.size > 10) {
                             Text(
-                                "И ещё ${plan.versionsToDelete.size - 6} версий.",
+                                "И ещё ${plan.versionsToDelete.size - 10} версий.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodySmall
                             )
@@ -1205,11 +1531,18 @@ fun ProjectVersionsPane(
 
                     if (plan.versionsToDelete.isEmpty()) {
                         Text(
-                            "Очистка не требуется. Все версии будут сохранены.",
+                            "Нет доступных для удаления версий. " +
+                                    "Очистка не требуется или все снимки защищены.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
+
+                    Text(
+                        "Удаление выполняется только после подтверждения.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             },
             confirmButton = {
@@ -1248,7 +1581,9 @@ fun ProjectVersionsPane(
     pendingRestore?.let { version ->
         AlertDialog(
             onDismissRequest = {
-                if (!busy) pendingRestore = null
+                if (!busy) {
+                    pendingRestore = null
+                }
             },
             title = {
                 Text("Восстановить версию?")
@@ -1291,6 +1626,7 @@ fun ProjectVersionsPane(
     // =====================================================
 
     pendingDelete?.let { version ->
+
         val deleteBlockedReason = when {
             recoveryProtectionError != null ->
                 "Удаление заблокировано, поскольку не удалось проверить " +
@@ -1306,7 +1642,9 @@ fun ProjectVersionsPane(
 
         AlertDialog(
             onDismissRequest = {
-                if (!busy) pendingDelete = null
+                if (!busy) {
+                    pendingDelete = null
+                }
             },
             title = {
                 Text("Удалить версию?")
@@ -1458,12 +1796,83 @@ private fun ProjectVersionCard(
     }
 }
 
+// =====================================================
+// STORAGE HELPERS
+// =====================================================
+
+private data class VersionStorageSnapshot(
+    val count: Int,
+    val bytes: Long
+)
+
+private fun sumArchiveSizes(
+    versions: List<ProjectVersionStore.VersionInfo>
+): Long {
+    return versions.fold(0L) { total, version ->
+        val size = version.archiveSize.coerceAtLeast(0L)
+
+        if (Long.MAX_VALUE - total < size) {
+            Long.MAX_VALUE
+        } else {
+            total + size
+        }
+    }
+}
+
+// =====================================================
+// DATE HELPERS
+// =====================================================
+
 private fun formatVersionDate(timestamp: Long): String {
     return SimpleDateFormat(
         "dd.MM.yyyy HH:mm:ss",
         Locale.getDefault()
     ).format(Date(timestamp))
 }
+
+private fun formatMaintenanceDate(timestamp: Long): String {
+    return SimpleDateFormat(
+        "dd.MM.yyyy HH:mm:ss",
+        Locale.getDefault()
+    ).format(Date(timestamp))
+}
+
+// =====================================================
+// HISTORY LABELS
+// =====================================================
+
+private fun ProjectVersionMaintenanceHistoryStore.Operation.displayName(): String {
+    return when (this) {
+        ProjectVersionMaintenanceHistoryStore.Operation.POLICY_CHECK ->
+            "Проверка политики хранения"
+
+        ProjectVersionMaintenanceHistoryStore.Operation.CLEANUP ->
+            "Очистка старых версий"
+
+        ProjectVersionMaintenanceHistoryStore.Operation.MANUAL_DELETE ->
+            "Ручное удаление версии"
+    }
+}
+
+private fun ProjectVersionMaintenanceHistoryStore.Trigger.displayName(): String {
+    return when (this) {
+        ProjectVersionMaintenanceHistoryStore.Trigger.VERSION_CREATED ->
+            "После создания версии"
+
+        ProjectVersionMaintenanceHistoryStore.Trigger.VERSION_RESTORED ->
+            "После восстановления версии"
+
+        ProjectVersionMaintenanceHistoryStore.Trigger.USER_CONFIRMED_CLEANUP ->
+            "По подтверждению пользователя"
+
+        ProjectVersionMaintenanceHistoryStore.Trigger.MANUAL_DELETE ->
+            "Ручное действие"
+    }
+}
+
+// =====================================================
+// ARCHIVE SIZE
+// =====================================================
 
 private fun formatArchiveSize(bytes: Long): String {
     val safeBytes = bytes.coerceAtLeast(0L)
