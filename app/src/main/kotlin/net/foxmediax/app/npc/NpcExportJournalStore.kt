@@ -18,7 +18,8 @@ class NpcExportJournalStore {
         APPLYING,
         COMPLETED,
         ROLLBACK_REQUIRED,
-        ROLLBACK_FAILED
+        ROLLBACK_FAILED,
+        ROLLED_BACK
     }
 
     data class Entry(
@@ -40,6 +41,7 @@ class NpcExportJournalStore {
         val manifestExisted: Boolean,
         val manifestBackupPath: String?,
         val manifestBackupHash: String?,
+        val manifestNewHash: String,
         val startedAtMillis: Long,
         val updatedAtMillis: Long
     )
@@ -51,7 +53,7 @@ class NpcExportJournalStore {
         private const val FORMAT =
             "scriptfx-studio-npc-export-journal"
 
-        private const val FORMAT_VERSION = 1
+        private const val FORMAT_VERSION = 2
 
         private const val MAX_ENTRIES = 10_000
         private const val MAX_JOURNAL_SIZE = 8L * 1024L * 1024L
@@ -67,20 +69,16 @@ class NpcExportJournalStore {
         private val DECODER = Base64.getUrlDecoder()
     }
 
-    // =====================================================
-    // CREATE
-    // =====================================================
-
     @Synchronized
     fun create(
         destinationRoot: File,
         workspace: File,
         entries: List<Entry>,
         manifestExisted: Boolean,
+        manifestNewHash: String,
         manifestBackupPath: String? = null,
         manifestBackupHash: String? = null
     ): Journal {
-
         val root = destinationRoot.canonicalFile
 
         if (!root.isDirectory) {
@@ -93,12 +91,7 @@ class NpcExportJournalStore {
 
         val journalFile = journalFile(root)
 
-        if (
-            Files.exists(
-                journalFile.toPath(),
-                LinkOption.NOFOLLOW_LINKS
-            )
-        ) {
+        if (Files.exists(journalFile.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             throw IOException(
                 "У экспорта NPC уже есть незавершённая транзакция."
             )
@@ -122,6 +115,7 @@ class NpcExportJournalStore {
             manifestExisted = manifestExisted,
             manifestBackupPath = manifestBackupPath,
             manifestBackupHash = manifestBackupHash,
+            manifestNewHash = manifestNewHash,
             startedAtMillis = now,
             updatedAtMillis = now
         )
@@ -132,16 +126,11 @@ class NpcExportJournalStore {
         return journal
     }
 
-    // =====================================================
-    // UPDATE
-    // =====================================================
-
     @Synchronized
     fun update(
         journal: Journal,
         state: State
     ): Journal {
-
         validateJournal(journal)
 
         val root = File(journal.destinationRoot).canonicalFile
@@ -155,10 +144,7 @@ class NpcExportJournalStore {
             )
         }
 
-        requireAllowedTransition(
-            persisted.state,
-            state
-        )
+        requireAllowedTransition(persisted.state, state)
 
         val updated = journal.copy(
             state = state,
@@ -171,15 +157,10 @@ class NpcExportJournalStore {
         return updated
     }
 
-    // =====================================================
-    // TRANSITIONS
-    // =====================================================
-
     private fun requireAllowedTransition(
         from: State,
         to: State
     ) {
-
         val allowed = when (from) {
             State.PREPARING -> setOf(
                 State.STAGED,
@@ -199,7 +180,8 @@ class NpcExportJournalStore {
 
             State.ROLLBACK_REQUIRED -> setOf(
                 State.ROLLBACK_REQUIRED,
-                State.ROLLBACK_FAILED
+                State.ROLLBACK_FAILED,
+                State.ROLLED_BACK
             )
 
             State.ROLLBACK_FAILED -> setOf(
@@ -207,7 +189,8 @@ class NpcExportJournalStore {
                 State.ROLLBACK_FAILED
             )
 
-            State.COMPLETED -> emptySet()
+            State.COMPLETED,
+            State.ROLLED_BACK -> emptySet()
         }
 
         if (to !in allowed) {
@@ -217,22 +200,12 @@ class NpcExportJournalStore {
         }
     }
 
-    // =====================================================
-    // READ
-    // =====================================================
-
     @Synchronized
     fun read(destinationRoot: File): Journal? {
-
         val root = destinationRoot.canonicalFile
         val file = journalFile(root)
 
-        if (
-            !Files.exists(
-                file.toPath(),
-                LinkOption.NOFOLLOW_LINKS
-            )
-        ) {
+        if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             return null
         }
 
@@ -262,19 +235,26 @@ class NpcExportJournalStore {
             val version = requiredInt(properties, "formatVersion")
 
             if (version != FORMAT_VERSION) {
-                throw IOException("Неподдерживаемая версия журнала NPC.")
+                throw IOException(
+                    "Неподдерживаемая версия журнала NPC: $version."
+                )
             }
 
             val state = try {
                 State.valueOf(required(properties, "state"))
             } catch (error: IllegalArgumentException) {
-                throw IOException("Некорректное состояние журнала NPC.", error)
+                throw IOException(
+                    "Некорректное состояние журнала NPC.",
+                    error
+                )
             }
 
             val count = requiredInt(properties, "entryCount")
 
             if (count < 0 || count > MAX_ENTRIES) {
-                throw IOException("Некорректное количество записей журнала NPC.")
+                throw IOException(
+                    "Некорректное количество записей журнала NPC."
+                )
             }
 
             val entries = (0 until count).map { index ->
@@ -324,6 +304,10 @@ class NpcExportJournalStore {
                 manifestBackupHash = properties
                     .getProperty("manifestBackupHash")
                     ?.takeIf { it.isNotBlank() },
+                manifestNewHash = required(
+                    properties,
+                    "manifestNewHash"
+                ),
                 startedAtMillis = requiredLong(
                     properties,
                     "startedAtMillis"
@@ -353,22 +337,12 @@ class NpcExportJournalStore {
         }
     }
 
-    // =====================================================
-    // DELETE
-    // =====================================================
-
     @Synchronized
     fun delete(destinationRoot: File): Boolean {
-
         val root = destinationRoot.canonicalFile
         val file = journalFile(root)
 
-        if (
-            !Files.exists(
-                file.toPath(),
-                LinkOption.NOFOLLOW_LINKS
-            )
-        ) {
+        if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             return false
         }
 
@@ -376,10 +350,12 @@ class NpcExportJournalStore {
             throw IOException("Небезопасный файл журнала NPC.")
         }
 
-        val journal = read(root)
-            ?: return false
+        val journal = read(root) ?: return false
 
-        if (journal.state != State.COMPLETED) {
+        if (
+            journal.state != State.COMPLETED &&
+            journal.state != State.ROLLED_BACK
+        ) {
             throw IOException(
                 "Нельзя удалить журнал незавершённой транзакции NPC."
             )
@@ -392,12 +368,7 @@ class NpcExportJournalStore {
         return true
     }
 
-    // =====================================================
-    // WRITE
-    // =====================================================
-
     private fun write(journal: Journal) {
-
         validateJournal(journal)
 
         val root = File(journal.destinationRoot).canonicalFile
@@ -409,18 +380,29 @@ class NpcExportJournalStore {
         }
 
         if (Files.isSymbolicLink(temporary.toPath())) {
-            throw IOException("Временный журнал NPC является символической ссылкой.")
+            throw IOException(
+                "Временный журнал NPC является символической ссылкой."
+            )
         }
 
         val properties = Properties().apply {
             setProperty("format", FORMAT)
             setProperty("formatVersion", FORMAT_VERSION.toString())
             setProperty("operationId", journal.operationId)
-            setProperty("destinationRoot", encode(journal.destinationRoot))
-            setProperty("workspacePath", encode(journal.workspacePath))
+            setProperty(
+                "destinationRoot",
+                encode(journal.destinationRoot)
+            )
+            setProperty(
+                "workspacePath",
+                encode(journal.workspacePath)
+            )
             setProperty("state", journal.state.name)
             setProperty("entryCount", journal.entries.size.toString())
-            setProperty("manifestExisted", journal.manifestExisted.toString())
+            setProperty(
+                "manifestExisted",
+                journal.manifestExisted.toString()
+            )
             setProperty(
                 "manifestBackupPath",
                 encodeNullable(journal.manifestBackupPath)
@@ -429,8 +411,18 @@ class NpcExportJournalStore {
                 "manifestBackupHash",
                 journal.manifestBackupHash.orEmpty()
             )
-            setProperty("startedAtMillis", journal.startedAtMillis.toString())
-            setProperty("updatedAtMillis", journal.updatedAtMillis.toString())
+            setProperty(
+                "manifestNewHash",
+                journal.manifestNewHash
+            )
+            setProperty(
+                "startedAtMillis",
+                journal.startedAtMillis.toString()
+            )
+            setProperty(
+                "updatedAtMillis",
+                journal.updatedAtMillis.toString()
+            )
 
             journal.entries.forEachIndexed { index, entry ->
                 val prefix = "entry.$index."
@@ -465,11 +457,16 @@ class NpcExportJournalStore {
 
         try {
             temporary.outputStream().use {
-                properties.store(it, "ScriptFX Studio NPC export journal")
+                properties.store(
+                    it,
+                    "ScriptFX Studio NPC export journal"
+                )
             }
 
             if (temporary.length() > MAX_JOURNAL_SIZE) {
-                throw IOException("Размер журнала NPC превышает допустимый лимит.")
+                throw IOException(
+                    "Размер журнала NPC превышает допустимый лимит."
+                )
             }
 
             try {
@@ -493,12 +490,7 @@ class NpcExportJournalStore {
         }
     }
 
-    // =====================================================
-    // VALIDATION
-    // =====================================================
-
     private fun validateJournal(journal: Journal) {
-
         if (!UUID_PATTERN.matches(journal.operationId)) {
             throw IOException("Некорректный ID транзакции NPC.")
         }
@@ -515,7 +507,9 @@ class NpcExportJournalStore {
         )
 
         if (journal.entries.size > MAX_ENTRIES) {
-            throw IOException("Превышено количество записей журнала NPC.")
+            throw IOException(
+                "Превышено количество записей журнала NPC."
+            )
         }
 
         if (
@@ -530,16 +524,22 @@ class NpcExportJournalStore {
             .filterValues { it.size > 1 }
 
         if (duplicatePaths.isNotEmpty()) {
-            throw IOException("Журнал NPC содержит повторяющиеся пути.")
+            throw IOException(
+                "Журнал NPC содержит повторяющиеся пути."
+            )
         }
 
         for (entry in journal.entries) {
             if (!isValidTargetPath(entry.targetPath)) {
-                throw IOException("Небезопасный путь NPC: ${entry.targetPath}")
+                throw IOException(
+                    "Небезопасный путь NPC: ${entry.targetPath}"
+                )
             }
 
             if (entry.action !in setOf("ADD", "UPDATE", "REMOVE")) {
-                throw IOException("Неизвестное действие NPC: ${entry.action}")
+                throw IOException(
+                    "Неизвестное действие NPC: ${entry.action}"
+                )
             }
 
             validateWorkspaceRelativePath(
@@ -553,7 +553,9 @@ class NpcExportJournalStore {
             )
 
             if (entry.action == "ADD" && entry.targetExisted) {
-                throw IOException("ADD не может иметь существующий целевой файл.")
+                throw IOException(
+                    "ADD не может иметь существующий целевой файл."
+                )
             }
 
             if (
@@ -566,25 +568,33 @@ class NpcExportJournalStore {
             }
 
             if (entry.action == "REMOVE" && entry.stagedPath != null) {
-                throw IOException("REMOVE не должен иметь подготовленный файл.")
+                throw IOException(
+                    "REMOVE не должен иметь подготовленный файл."
+                )
             }
 
             if (
                 entry.action in setOf("ADD", "UPDATE") &&
                 entry.stagedPath == null
             ) {
-                throw IOException("Для изменения отсутствует staged-файл.")
+                throw IOException(
+                    "Для изменения отсутствует staged-файл."
+                )
             }
 
             if (entry.targetExisted && entry.backupPath == null) {
-                throw IOException("Для существующего файла отсутствует резервная копия.")
+                throw IOException(
+                    "Для существующего файла отсутствует резервная копия."
+                )
             }
 
             validateHash(entry.sourceHash)
             validateHash(entry.backupHash)
 
             if (entry.targetExisted && entry.backupHash == null) {
-                throw IOException("Для резервной копии отсутствует SHA-256.")
+                throw IOException(
+                    "Для резервной копии отсутствует SHA-256."
+                )
             }
         }
 
@@ -594,13 +604,16 @@ class NpcExportJournalStore {
         )
 
         validateHash(journal.manifestBackupHash)
+        validateHash(journal.manifestNewHash)
 
         if (journal.manifestExisted) {
             if (
                 journal.manifestBackupPath == null ||
                 journal.manifestBackupHash == null
             ) {
-                throw IOException("Отсутствуют данные резервной копии манифеста.")
+                throw IOException(
+                    "Отсутствуют данные резервной копии манифеста."
+                )
             }
         } else if (
             journal.manifestBackupPath != null ||
@@ -620,7 +633,9 @@ class NpcExportJournalStore {
         val workspacePath = workspace.absoluteFile.toPath().normalize()
 
         if (!workspacePath.isAbsolute) {
-            throw IOException("Путь рабочей области не является абсолютным.")
+            throw IOException(
+                "Путь рабочей области не является абсолютным."
+            )
         }
 
         if (workspacePath.parent != rootPath) {
@@ -632,17 +647,23 @@ class NpcExportJournalStore {
         val expectedPrefix = ".scriptfx-npc-transaction-"
 
         if (!workspace.name.startsWith(expectedPrefix)) {
-            throw IOException("Недопустимое имя рабочей области NPC.")
+            throw IOException(
+                "Недопустимое имя рабочей области NPC."
+            )
         }
 
         val id = workspace.name.removePrefix(expectedPrefix)
 
         if (!UUID_PATTERN.matches(id)) {
-            throw IOException("Некорректный ID рабочей области NPC.")
+            throw IOException(
+                "Некорректный ID рабочей области NPC."
+            )
         }
 
         if (Files.isSymbolicLink(workspace.toPath())) {
-            throw IOException("Рабочая область NPC является символической ссылкой.")
+            throw IOException(
+                "Рабочая область NPC является символической ссылкой."
+            )
         }
     }
 
@@ -661,7 +682,9 @@ class NpcExportJournalStore {
                 it.isBlank() || it == "." || it == ".."
             }
         ) {
-            throw IOException("Небезопасный $field в журнале NPC.")
+            throw IOException(
+                "Небезопасный $field в журнале NPC."
+            )
         }
     }
 
@@ -677,22 +700,16 @@ class NpcExportJournalStore {
     }
 
     private fun validateHash(hash: String?) {
-        if (hash != null && !HASH_PATTERN.matches(hash)) {
-            throw IOException("Некорректный SHA-256 в журнале NPC.")
+        if (hash == null || !HASH_PATTERN.matches(hash)) {
+            throw IOException(
+                "Некорректный или отсутствующий SHA-256 в журнале NPC."
+            )
         }
     }
-
-    // =====================================================
-    // PATH
-    // =====================================================
 
     private fun journalFile(root: File): File {
         return File(root, JOURNAL_FILE)
     }
-
-    // =====================================================
-    // ENCODING
-    // =====================================================
 
     private fun encode(value: String): String {
         return ENCODER.encodeToString(
@@ -707,7 +724,10 @@ class NpcExportJournalStore {
                 Charsets.UTF_8
             )
         } catch (error: Exception) {
-            throw IOException("Некорректное кодирование журнала NPC.", error)
+            throw IOException(
+                "Некорректное кодирование журнала NPC.",
+                error
+            )
         }
     }
 
@@ -721,17 +741,15 @@ class NpcExportJournalStore {
             ?.let(::decode)
     }
 
-    // =====================================================
-    // PROPERTY HELPERS
-    // =====================================================
-
     private fun required(
         properties: Properties,
         key: String
     ): String {
         return properties.getProperty(key)
             ?.takeIf { it.isNotBlank() }
-            ?: throw IOException("В журнале NPC отсутствует поле '$key'.")
+            ?: throw IOException(
+                "В журнале NPC отсутствует поле '$key'."
+            )
     }
 
     private fun requiredInt(
@@ -739,7 +757,9 @@ class NpcExportJournalStore {
         key: String
     ): Int {
         return required(properties, key).toIntOrNull()
-            ?: throw IOException("Некорректное целое поле '$key' в журнале NPC.")
+            ?: throw IOException(
+                "Некорректное целое поле '$key' в журнале NPC."
+            )
     }
 
     private fun requiredLong(
@@ -747,7 +767,9 @@ class NpcExportJournalStore {
         key: String
     ): Long {
         return required(properties, key).toLongOrNull()
-            ?: throw IOException("Некорректное числовое поле '$key' в журнале NPC.")
+            ?: throw IOException(
+                "Некорректное числовое поле '$key' в журнале NPC."
+            )
     }
 
     private fun requiredBoolean(
@@ -757,7 +779,9 @@ class NpcExportJournalStore {
         return when (required(properties, key)) {
             "true" -> true
             "false" -> false
-            else -> throw IOException("Некорректное логическое поле '$key'.")
+            else -> throw IOException(
+                "Некорректное логическое поле '$key'."
+            )
         }
     }
 }
