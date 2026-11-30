@@ -54,11 +54,11 @@ class NpcExportJournalStore {
             "scriptfx-studio-npc-export-journal"
 
         private const val FORMAT_VERSION = 2
-
         private const val MAX_ENTRIES = 10_000
         private const val MAX_JOURNAL_SIZE = 8L * 1024L * 1024L
 
         private val HASH_PATTERN = Regex("^[0-9a-f]{64}$")
+
         private val UUID_PATTERN = Regex(
             "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-" +
                     "[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-" +
@@ -588,12 +588,22 @@ class NpcExportJournalStore {
                 )
             }
 
-            validateHash(entry.sourceHash)
-            validateHash(entry.backupHash)
-
-            if (entry.targetExisted && entry.backupHash == null) {
+            // ADD и UPDATE создают или заменяют файл,
+            // поэтому для них обязателен хеш нового содержимого.
+            if (entry.action in setOf("ADD", "UPDATE")) {
+                validateHash(entry.sourceHash)
+            } else if (entry.sourceHash != null) {
                 throw IOException(
-                    "Для резервной копии отсутствует SHA-256."
+                    "REMOVE не должен содержать sourceHash."
+                )
+            }
+
+            // Резервная копия нужна только для ранее существовавшего файла.
+            if (entry.targetExisted) {
+                validateHash(entry.backupHash)
+            } else if (entry.backupHash != null) {
+                throw IOException(
+                    "Для нового файла не должна существовать резервная копия."
                 )
             }
         }
@@ -603,7 +613,6 @@ class NpcExportJournalStore {
             "manifestBackupPath"
         )
 
-        validateHash(journal.manifestBackupHash)
         validateHash(journal.manifestNewHash)
 
         if (journal.manifestExisted) {
@@ -615,6 +624,8 @@ class NpcExportJournalStore {
                     "Отсутствуют данные резервной копии манифеста."
                 )
             }
+
+            validateHash(journal.manifestBackupHash)
         } else if (
             journal.manifestBackupPath != null ||
             journal.manifestBackupHash != null
