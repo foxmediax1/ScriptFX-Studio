@@ -214,6 +214,65 @@ fun ProjectVersionsPane(
     }
 
     // =====================================================
+// AUTOMATIC RETENTION CHECK
+// =====================================================
+
+    suspend fun checkRetentionAfterNewVersion(
+        operationMessage: String
+    ) {
+        if (!retentionSettingsLoaded) {
+            statusMessage =
+                "$operationMessage Проверка политики хранения пропущена: " +
+                        "настройки недоступны. Ничего не удалено."
+            return
+        }
+
+        try {
+            val result = withContext(Dispatchers.IO) {
+                retentionService.checkAfterVersionCreated(
+                    projectRoot = projectRoot,
+                    policy = retentionSettings.toPolicy()
+                )
+            }
+
+            val plan = result.plan
+
+            if (result.requiresUserReview) {
+                retentionPlan = plan
+                showRetentionDialog = true
+
+                statusMessage = when {
+                    plan.versionsToDelete.isNotEmpty() -> {
+                        "$operationMessage По политике хранения найдено " +
+                                "${plan.versionsToDeleteCount} старых версий. " +
+                                "Проверь список и отдельно подтверди очистку."
+                    }
+
+                    plan.exceedsBudgetAfterCleanup -> {
+                        "$operationMessage Лимит объёма архивов превышен, " +
+                                "но доступных для удаления версий нет. " +
+                                "Оставшиеся версии защищены политикой хранения " +
+                                "или Recovery Journal."
+                    }
+
+                    else -> operationMessage
+                }
+
+            } else {
+                statusMessage =
+                    "$operationMessage Политика хранения соблюдена. " +
+                            "Очистка не требуется."
+            }
+
+        } catch (error: Exception) {
+            errorMessage =
+                "$operationMessage Не удалось проверить политику хранения: " +
+                        "${error.message ?: "неизвестная ошибка"}. " +
+                        "Ни одна версия не была удалена."
+        }
+    }
+
+    // =====================================================
     // CREATE VERSION
     // =====================================================
 
@@ -239,13 +298,14 @@ fun ProjectVersionsPane(
                     )
                 }
 
-                statusMessage =
-                    "Версия «${created.name}» успешно создана."
-
                 showCreateDialog = false
                 versionName = ""
                 versionComment = ""
                 refreshKey++
+
+                checkRetentionAfterNewVersion(
+                    "Версия «${created.name}» успешно создана."
+                )
 
             } catch (error: Exception) {
                 errorMessage = error.message
@@ -313,13 +373,13 @@ fun ProjectVersionsPane(
                 }
 
                 pendingRestore = null
-
-                statusMessage =
-                    "Восстановлено файлов: ${result.restoredFiles}. " +
-                            "Создана резервная версия: " +
-                            "«${result.backupVersion.name}»."
-
                 refreshKey++
+
+                checkRetentionAfterNewVersion(
+                    "Восстановлено файлов: ${result.restoredFiles}. " +
+                            "Создана автоматическая резервная версия: " +
+                            "«${result.backupVersion.name}»."
+                )
 
             } catch (error: Exception) {
                 pendingRestore = null
