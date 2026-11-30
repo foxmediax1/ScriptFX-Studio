@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.npc
 
 import kotlinx.serialization.json.Json
@@ -9,19 +10,14 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.UUID
 
 object NpcExportService {
 
     enum class Action {
-        ADD,
-        UPDATE,
-        UNCHANGED,
-        REMOVE,
-        PRESERVE,
-        CONFLICT
+        ADD, UPDATE, UNCHANGED, REMOVE, PRESERVE, CONFLICT
     }
 
     data class Entry(
@@ -52,11 +48,8 @@ object NpcExportService {
         ".scriptfx-studio-npc-export-manifest.json"
 
     private const val MANIFEST_VERSION = 1
-
     private const val MAX_FILES = 10_000
-
     private const val MAX_FILE_SIZE = 64L * 1024L * 1024L
-
     private const val MAX_TOTAL_SIZE = 512L * 1024L * 1024L
 
     private val json = Json {
@@ -69,36 +62,33 @@ object NpcExportService {
         val relativePath: String
     )
 
-    private fun collectSources(
-        projectRoot: File
-    ): List<SourceFile> {
+    private data class PreparedChange(
+        val relativePath: String,
+        val target: File,
+        val staged: File?,
+        val backup: File?,
+        val existedBefore: Boolean,
+        val remove: Boolean
+    )
 
+    private fun collectSources(projectRoot: File): List<SourceFile> {
         val store = NpcStore(projectRoot)
         val result = mutableListOf<SourceFile>()
 
         for (npc in store.list()) {
+            val npcFolder = store.openFolder(npc.id).canonicalFile
+            val definition = File(npcFolder, "${npc.id}.fxnpc")
 
-            val npcFolder = store.openFolder(npc.id)
-                .canonicalFile
-
-            val definition = File(
-                npcFolder,
-                "${npc.id}.fxnpc"
-            )
-
-            if (!definition.isFile) {
-                throw IOException(
-                    "Не найден файл определения NPC '${npc.id}'."
-                )
+            if (!definition.isFile || Files.isSymbolicLink(definition.toPath())) {
+                throw IOException("Не найден безопасный файл NPC '${npc.id}'.")
             }
 
             result += SourceFile(
-                file = definition,
-                relativePath = "npc/${npc.id}/${npc.id}.fxnpc"
+                definition,
+                "npc/${npc.id}/${npc.id}.fxnpc"
             )
 
             val assets = store.assetFiles(npc.id)
-
             val groups = listOf(
                 assets.models to "customs/models",
                 assets.animations to "customs/animations",
@@ -107,52 +97,53 @@ object NpcExportService {
 
             for ((files, destination) in groups) {
                 for (file in files) {
-
                     val canonical = file.canonicalFile
 
-                    if (!canonical.toPath().startsWith(npcFolder.toPath())) {
+                    if (
+                        !canonical.toPath().startsWith(npcFolder.toPath()) ||
+                        Files.isSymbolicLink(file.toPath()) ||
+                        !canonical.isFile
+                    ) {
                         throw SecurityException(
-                            "NPC-ресурс находится за пределами папки NPC: ${file.name}"
-                        )
-                    }
-
-                    if (Files.isSymbolicLink(file.toPath())) {
-                        throw SecurityException(
-                            "Символическая ссылка запрещена: ${file.name}"
+                            "Небезопасный NPC-ресурс: ${file.name}"
                         )
                     }
 
                     result += SourceFile(
-                        file = canonical,
-                        relativePath = "npc/${npc.id}/$destination/${file.name}"
+                        canonical,
+                        "npc/${npc.id}/$destination/${file.name}"
                     )
                 }
             }
         }
 
         if (result.size > MAX_FILES) {
-            throw IOException(
-                "Превышено допустимое количество NPC-файлов: ${result.size}."
-            )
+            throw IOException("Превышено допустимое количество NPC-файлов.")
         }
 
         var totalSize = 0L
 
         for (source in result) {
+            val size = source.file.length()
 
-            if (source.file.length() > MAX_FILE_SIZE) {
-                throw IOException(
-                    "Файл слишком большой: ${source.relativePath}"
-                )
+            if (size > MAX_FILE_SIZE) {
+                throw IOException("Файл слишком большой: ${source.relativePath}")
             }
 
-            totalSize += source.file.length()
+            totalSize += size
 
             if (totalSize > MAX_TOTAL_SIZE) {
-                throw IOException(
-                    "NPC-ресурсы превышают общий лимит размера."
-                )
+                throw IOException("NPC-ресурсы превышают общий лимит размера.")
             }
+        }
+
+        val duplicates = result.groupBy { it.relativePath }
+            .filterValues { it.size > 1 }
+
+        if (duplicates.isNotEmpty()) {
+            throw IOException(
+                "Обнаружены повторяющиеся пути NPC: ${duplicates.keys.joinToString()}"
+            )
         }
 
         return result.sortedBy { it.relativePath }
@@ -168,15 +159,34 @@ object NpcExportService {
         )
     }
 
-    private fun isSafePath(
-        root: File,
-        file: File
-    ): Boolean {
+    private fun isSafePath(root: File, file: File): Boolean {
         return try {
             file.canonicalFile.toPath()
                 .startsWith(root.canonicalFile.toPath())
         } catch (_: Exception) {
             false
+        }
+    }
+
+    private fun hasSymlinkInPath(root: File, target: File): Boolean {
+        return try {
+            val rootPath = root.absoluteFile.toPath().normalize()
+            val targetPath = target.absoluteFile.toPath().normalize()
+
+            if (!targetPath.startsWith(rootPath)) return true
+
+            var current = rootPath
+
+            if (Files.isSymbolicLink(current)) return true
+
+            for (part in rootPath.relativize(targetPath)) {
+                current = current.resolve(part)
+                if (Files.isSymbolicLink(current)) return true
+            }
+
+            false
+        } catch (_: Exception) {
+            true
         }
     }
 
@@ -189,7 +199,6 @@ object NpcExportService {
             while (true) {
                 val read = input.read(buffer)
                 if (read <= 0) break
-
                 digest.update(buffer, 0, read)
             }
         }
@@ -199,25 +208,15 @@ object NpcExportService {
         }
     }
 
-    private fun readManifest(
-        file: File
-    ): Map<String, String> {
-
-        if (Files.isSymbolicLink(file.toPath())) {
-            throw IOException(
-                "Манифест экспорта NPC является символической ссылкой."
-            )
+    private fun readManifest(file: File): Map<String, String> {
+        if (
+            Files.isSymbolicLink(file.toPath()) ||
+            !file.isFile
+        ) {
+            throw IOException("Манифест NPC является небезопасным объектом.")
         }
 
-        if (!file.isFile) {
-            throw IOException(
-                "Манифест NPC не является обычным файлом."
-            )
-        }
-
-        val root = json.parseToJsonElement(
-            file.readText()
-        ).jsonObject
+        val root = json.parseToJsonElement(file.readText()).jsonObject
 
         val version = root["version"]
             ?.jsonPrimitive
@@ -225,33 +224,23 @@ object NpcExportService {
             ?.toIntOrNull()
 
         if (version != MANIFEST_VERSION) {
-            throw IOException(
-                "Неподдерживаемая версия манифеста NPC."
-            )
+            throw IOException("Неподдерживаемая версия манифеста NPC.")
         }
 
-        val managed = root["managedFiles"]
-            ?.jsonObject
-            ?: throw IOException(
-                "В манифесте NPC отсутствует managedFiles."
-            )
+        val managed = root["managedFiles"]?.jsonObject
+            ?: throw IOException("В манифесте NPC отсутствует managedFiles.")
 
         val result = linkedMapOf<String, String>()
 
         for ((path, hashElement) in managed) {
-
             if (!isValidRelativePath(path)) {
-                throw IOException(
-                    "Небезопасный путь в манифесте NPC: $path"
-                )
+                throw IOException("Небезопасный путь в манифесте NPC: $path")
             }
 
             val hash = hashElement.jsonPrimitive.content
 
             if (!Regex("^[0-9a-f]{64}$").matches(hash)) {
-                throw IOException(
-                    "Некорректный SHA-256 в манифесте NPC."
-                )
+                throw IOException("Некорректный SHA-256 в манифесте NPC.")
             }
 
             result[path] = hash
@@ -260,9 +249,7 @@ object NpcExportService {
         return result
     }
 
-    private fun isValidRelativePath(
-        path: String
-    ): Boolean {
+    private fun isValidRelativePath(path: String): Boolean {
         if (path.isBlank()) return false
         if (path.startsWith("/") || path.startsWith("\\")) return false
         if (path.contains('\\')) return false
@@ -277,63 +264,44 @@ object NpcExportService {
         projectRoot: File,
         minecraftRoot: File
     ): Plan {
-
         if (!projectRoot.isDirectory) {
-            return Plan(
-                emptyList(),
-                "Папка проекта не найдена."
-            )
+            return Plan(emptyList(), "Папка проекта не найдена.")
         }
 
         if (!File(projectRoot, "scriptfx.project.json").isFile) {
-            return Plan(
-                emptyList(),
-                "Отсутствует scriptfx.project.json."
-            )
+            return Plan(emptyList(), "Отсутствует scriptfx.project.json.")
         }
 
         if (!minecraftRoot.isDirectory) {
-            return Plan(
-                emptyList(),
-                "Папка Minecraft не найдена."
-            )
+            return Plan(emptyList(), "Папка Minecraft не найдена.")
         }
 
-        val projectName = projectRoot.name
         val destinationRoot = npcDestinationRoot(
             minecraftRoot,
-            projectName
+            projectRoot.name
         )
 
         if (!isSafePath(minecraftRoot, destinationRoot)) {
-            return Plan(
-                emptyList(),
-                "Небезопасный путь назначения NPC."
-            )
+            return Plan(emptyList(), "Небезопасный путь назначения NPC.")
         }
 
-        if (
-            destinationRoot.exists() &&
-            !destinationRoot.isDirectory
-        ) {
-            return Plan(
-                emptyList(),
-                "Папка NPC назначения занята файлом."
-            )
+        if (hasSymlinkInPath(minecraftRoot, destinationRoot)) {
+            return Plan(emptyList(), "Путь назначения содержит символическую ссылку.")
+        }
+
+        if (destinationRoot.exists() && !destinationRoot.isDirectory) {
+            return Plan(emptyList(), "Папка NPC назначения занята файлом.")
         }
 
         val previous = try {
-            val manifestFile = File(destinationRoot, MANIFEST)
+            val manifest = File(destinationRoot, MANIFEST)
 
             when {
-                Files.isSymbolicLink(manifestFile.toPath()) ->
+                Files.isSymbolicLink(manifest.toPath()) ->
                     throw IOException("Манифест NPC является ссылкой.")
 
-                manifestFile.exists() ->
-                    readManifest(manifestFile)
-
-                else ->
-                    emptyMap()
+                manifest.exists() -> readManifest(manifest)
+                else -> emptyMap()
             }
         } catch (error: Exception) {
             return Plan(
@@ -351,33 +319,23 @@ object NpcExportService {
             )
         }
 
-        val current = sources.associateBy {
-            it.relativePath
-        }
-
+        val current = sources.associateBy { it.relativePath }
         val entries = mutableListOf<Entry>()
 
         for (source in sources) {
-
             val target = File(
                 destinationRoot,
                 source.relativePath.removePrefix("npc/")
             )
 
-            if (!isSafePath(destinationRoot, target)) {
+            if (
+                !isSafePath(destinationRoot, target) ||
+                hasSymlinkInPath(destinationRoot, target)
+            ) {
                 entries += Entry(
                     source.relativePath,
                     Action.CONFLICT,
-                    "Путь назначения выходит за пределы папки NPC."
-                )
-                continue
-            }
-
-            if (Files.isSymbolicLink(target.toPath())) {
-                entries += Entry(
-                    source.relativePath,
-                    Action.CONFLICT,
-                    "Файл назначения является символической ссылкой."
+                    "Путь назначения небезопасен."
                 )
                 continue
             }
@@ -415,31 +373,27 @@ object NpcExportService {
             val targetHash = sha256(target)
 
             when {
-                targetHash == sourceHash ->
-                    entries += Entry(
-                        source.relativePath,
-                        Action.UNCHANGED,
-                        "Файл уже совпадает."
-                    )
+                targetHash == sourceHash -> entries += Entry(
+                    source.relativePath,
+                    Action.UNCHANGED,
+                    "Файл уже совпадает."
+                )
 
-                targetHash == oldHash ->
-                    entries += Entry(
-                        source.relativePath,
-                        Action.UPDATE,
-                        "Файл можно безопасно обновить."
-                    )
+                targetHash == oldHash -> entries += Entry(
+                    source.relativePath,
+                    Action.UPDATE,
+                    "Файл можно безопасно обновить."
+                )
 
-                else ->
-                    entries += Entry(
-                        source.relativePath,
-                        Action.CONFLICT,
-                        "Файл был изменён вручную."
-                    )
+                else -> entries += Entry(
+                    source.relativePath,
+                    Action.CONFLICT,
+                    "Файл был изменён вручную."
+                )
             }
         }
 
         for (stale in previous.keys.filterNot { it in current }) {
-
             val target = File(
                 destinationRoot,
                 stale.removePrefix("npc/")
@@ -451,7 +405,7 @@ object NpcExportService {
 
             if (
                 !isSafePath(destinationRoot, target) ||
-                Files.isSymbolicLink(target.toPath()) ||
+                hasSymlinkInPath(destinationRoot, target) ||
                 !target.isFile
             ) {
                 entries += Entry(
@@ -480,225 +434,331 @@ object NpcExportService {
         return Plan(entries.sortedBy { it.path })
     }
 
-    // =====================================================
-    // EXPORT
-    // =====================================================
-
     fun export(
         projectRoot: File,
         minecraftRoot: File
     ): ExportResult {
-
-        val plan = createPlan(
-            projectRoot,
-            minecraftRoot
-        )
+        val plan = createPlan(projectRoot, minecraftRoot)
 
         if (!plan.canExport) {
             return ExportResult(
-                success = false,
-                copied = 0,
-                removed = 0,
-                message = plan.error
-                    ?: "Экспорт заблокирован конфликтами."
+                false,
+                0,
+                0,
+                plan.error ?: "Экспорт заблокирован конфликтами."
             )
         }
 
-        val projectName = projectRoot.name
         val destinationRoot = npcDestinationRoot(
             minecraftRoot,
-            projectName
+            projectRoot.name
         )
 
-        return try {
+        val transactionRoot = File(
+            destinationRoot,
+            ".scriptfx-npc-transaction-${UUID.randomUUID()}"
+        )
 
+        var transactionCreated = false
+        val changes = mutableListOf<PreparedChange>()
+        var manifestBackup: File? = null
+        var manifestExisted = false
+        var manifestCommitted = false
+
+        try {
             val sources = collectSources(projectRoot)
                 .associateBy { it.relativePath }
 
-            val manifestFile = File(
-                destinationRoot,
-                MANIFEST
-            )
-
-            val previous = if (manifestFile.exists()) {
-                readManifest(manifestFile)
+            val manifest = File(destinationRoot, MANIFEST)
+            val previous = if (manifest.isFile) {
+                readManifest(manifest)
             } else {
                 emptyMap()
             }
 
             if (!destinationRoot.exists()) {
                 if (!destinationRoot.mkdirs() && !destinationRoot.isDirectory) {
-                    throw IOException(
-                        "Не удалось создать папку экспорта NPC."
-                    )
+                    throw IOException("Не удалось создать папку экспорта NPC.")
                 }
+            }
+
+            if (hasSymlinkInPath(minecraftRoot, destinationRoot)) {
+                throw SecurityException("Путь назначения содержит символическую ссылку.")
+            }
+
+            if (!transactionRoot.mkdir()) {
+                throw IOException("Не удалось создать временную область транзакции.")
+            }
+            transactionCreated = true
+
+            val stagedRoot = File(transactionRoot, "staged")
+            val backupRoot = File(transactionRoot, "backup")
+
+            if (!stagedRoot.mkdirs() || !backupRoot.mkdirs()) {
+                throw IOException("Не удалось подготовить области транзакции.")
             }
 
             var copied = 0
             var removed = 0
-
             val newManaged = linkedMapOf<String, String>()
 
+            // Подготавливаем файлы и резервные копии, не меняя Minecraft.
             for (entry in plan.entries) {
-
                 when (entry.action) {
-
-                    Action.ADD,
-                    Action.UPDATE -> {
-
+                    Action.ADD, Action.UPDATE -> {
                         val source = sources[entry.path]
-                            ?: throw IOException(
-                                "Исходный NPC-файл не найден: ${entry.path}"
-                            )
+                            ?: throw IOException("Исходный файл не найден: ${entry.path}")
 
                         val target = File(
                             destinationRoot,
                             entry.path.removePrefix("npc/")
                         )
 
-                        copyAtomic(
-                            source.file,
+                        val staged = File(stagedRoot, entry.path)
+                        val backup = File(backupRoot, entry.path)
+
+                        if (
+                            !isSafePath(destinationRoot, target) ||
+                            hasSymlinkInPath(destinationRoot, target)
+                        ) {
+                            throw SecurityException("Небезопасный путь: ${entry.path}")
+                        }
+
+                        if (!staged.parentFile.mkdirs() && !staged.parentFile.isDirectory) {
+                            throw IOException("Не удалось подготовить временный файл.")
+                        }
+
+                        if (!target.parentFile.exists() &&
+                            !target.parentFile.mkdirs() &&
+                            !target.parentFile.isDirectory
+                        ) {
+                            throw IOException("Не удалось создать папку назначения.")
+                        }
+
+                        source.file.copyTo(staged, overwrite = false)
+
+                        val existed = target.exists()
+
+                        if (existed) {
+                            if (!target.isFile) {
+                                throw IOException("Целевой объект не является файлом.")
+                            }
+
+                            if (!backup.parentFile.mkdirs() && !backup.parentFile.isDirectory) {
+                                throw IOException("Не удалось создать резервную копию.")
+                            }
+
+                            target.copyTo(backup, overwrite = false)
+                        }
+
+                        changes += PreparedChange(
+                            entry.path,
                             target,
-                            destinationRoot
+                            staged,
+                            if (existed) backup else null,
+                            existed,
+                            false
                         )
 
-                        newManaged[entry.path] =
-                            sha256(source.file)
-
+                        newManaged[entry.path] = sha256(source.file)
                         copied++
                     }
 
-                    Action.UNCHANGED -> {
-
-                        val source = sources[entry.path]
-                            ?: throw IOException(
-                                "Исходный NPC-файл не найден: ${entry.path}"
-                            )
-
-                        newManaged[entry.path] =
-                            sha256(source.file)
-                    }
-
                     Action.REMOVE -> {
-
                         val target = File(
                             destinationRoot,
                             entry.path.removePrefix("npc/")
                         )
 
                         if (
-                            isSafePath(destinationRoot, target) &&
-                            !Files.isSymbolicLink(target.toPath())
+                            !isSafePath(destinationRoot, target) ||
+                            hasSymlinkInPath(destinationRoot, target)
                         ) {
-                            Files.deleteIfExists(target.toPath())
+                            throw SecurityException("Небезопасный путь удаления.")
+                        }
+
+                        if (target.exists()) {
+                            if (!target.isFile) {
+                                throw IOException("Удаляемый объект не является файлом.")
+                            }
+
+                            val backup = File(backupRoot, entry.path)
+
+                            if (!backup.parentFile.mkdirs() && !backup.parentFile.isDirectory) {
+                                throw IOException("Не удалось создать резервную копию.")
+                            }
+
+                            target.copyTo(backup, overwrite = false)
+
+                            changes += PreparedChange(
+                                entry.path,
+                                target,
+                                null,
+                                backup,
+                                true,
+                                true
+                            )
+
                             removed++
                         }
                     }
 
-                    Action.PRESERVE -> {
-                        // Файл не принадлежит текущему экспорту.
-                        // Не включаем его в новый ownership manifest.
+                    Action.UNCHANGED -> {
+                        val source = sources[entry.path]
+                            ?: throw IOException("Исходный файл не найден: ${entry.path}")
+
+                        newManaged[entry.path] = sha256(source.file)
                     }
 
+                    Action.PRESERVE -> Unit
+
                     Action.CONFLICT -> {
-                        throw IOException(
-                            "Обнаружен конфликт: ${entry.path}"
-                        )
+                        throw IOException("Обнаружен конфликт: ${entry.path}")
                     }
                 }
             }
 
-            writeManifest(
-                destinationRoot,
-                newManaged
-            )
+            // Сохраняем старый манифест отдельно.
+            manifestExisted = manifest.exists()
 
-            ExportResult(
-                success = true,
-                copied = copied,
-                removed = removed,
-                message = "Экспорт NPC завершён. " +
-                        "Файлов скопировано: $copied, удалено: $removed."
-            )
+            if (manifestExisted) {
+                if (
+                    !manifest.isFile ||
+                    Files.isSymbolicLink(manifest.toPath())
+                ) {
+                    throw IOException("Манифест NPC является небезопасным объектом.")
+                }
 
+                manifestBackup = File(transactionRoot, "manifest.backup")
+                manifest.copyTo(manifestBackup, overwrite = false)
+            }
+
+            // Готовим новый манифест до применения изменений.
+            val stagedManifest = File(transactionRoot, "manifest.new")
+            writeManifestFile(stagedManifest, newManaged)
+
+            // Применяем подготовленные изменения.
+            for (change in changes) {
+                if (change.remove) {
+                    Files.deleteIfExists(change.target.toPath())
+                } else {
+                    val staged = change.staged
+                        ?: throw IOException("Не найден подготовленный файл.")
+
+                    if (hasSymlinkInPath(destinationRoot, change.target)) {
+                        throw SecurityException("Путь назначения изменился во время экспорта.")
+                    }
+
+                    moveReplacing(staged, change.target)
+                }
+            }
+
+            // Манифест записывается последним.
+            if (hasSymlinkInPath(destinationRoot, manifest)) {
+                throw SecurityException("Путь манифеста содержит символическую ссылку.")
+            }
+
+            moveReplacing(stagedManifest, manifest)
+            manifestCommitted = true
+
+            transactionRoot.deleteRecursively()
+
+            return ExportResult(
+                true,
+                copied,
+                removed,
+                "Экспорт NPC завершён. Файлов скопировано: $copied, удалено: $removed."
+            )
         } catch (error: Exception) {
+            val rollbackErrors = mutableListOf<String>()
 
-            ExportResult(
-                success = false,
-                copied = 0,
-                removed = 0,
-                message = "Ошибка экспорта NPC: ${error.message}"
+            // Восстанавливаем манифест, если он уже был заменён.
+            if (manifestCommitted) {
+                try {
+                    val manifest = File(destinationRoot, MANIFEST)
+
+                    if (manifestExisted) {
+                        val backup = manifestBackup
+                            ?: throw IOException("Резервная копия манифеста отсутствует.")
+
+                        copyReplacing(backup, manifest)
+                    } else {
+                        Files.deleteIfExists(manifest.toPath())
+                    }
+                } catch (rollbackError: Exception) {
+                    rollbackErrors += "манифест: ${rollbackError.message}"
+                }
+            }
+
+            // Откатываем файлы в обратном порядке.
+            for (change in changes.asReversed()) {
+                try {
+                    if (change.existedBefore) {
+                        val backup = change.backup
+                            ?: throw IOException("Резервная копия отсутствует.")
+
+                        copyReplacing(backup, change.target)
+                    } else {
+                        Files.deleteIfExists(change.target.toPath())
+                    }
+                } catch (rollbackError: Exception) {
+                    rollbackErrors += "${change.relativePath}: ${rollbackError.message}"
+                }
+            }
+
+            val rollbackMessage = if (rollbackErrors.isEmpty()) {
+                " Предыдущие файлы восстановлены."
+            } else {
+                " ВНИМАНИЕ: не удалось полностью выполнить откат: " +
+                        rollbackErrors.joinToString("; ") +
+                        ". Временная область сохранена: ${transactionRoot.path}"
+            }
+
+            if (transactionCreated && rollbackErrors.isEmpty()) {
+                transactionRoot.deleteRecursively()
+            }
+
+            return ExportResult(
+                false,
+                0,
+                0,
+                "Ошибка экспорта NPC: ${error.message}.$rollbackMessage"
             )
         }
     }
 
-    private fun copyAtomic(
-        source: File,
-        target: File,
-        root: File
-    ) {
-
-        if (!isSafePath(root, target)) {
-            throw SecurityException(
-                "Небезопасный путь NPC: ${target.path}"
-            )
-        }
-
-        if (Files.isSymbolicLink(target.toPath())) {
-            throw SecurityException(
-                "Запрещено копирование через символическую ссылку."
-            )
-        }
-
+    private fun moveReplacing(source: File, target: File) {
         val parent = target.parentFile
 
-        if (!parent.exists()) {
-            if (!parent.mkdirs() && !parent.isDirectory) {
-                throw IOException(
-                    "Не удалось создать директорию: ${parent.path}"
-                )
-            }
-        }
-
-        if (!isSafePath(root, parent)) {
-            throw SecurityException(
-                "Директория выходит за пределы NPC."
-            )
-        }
-
-        val temporary = File(
-            parent,
-            ".${target.name}.scriptfx-tmp"
-        )
-
-        if (Files.isSymbolicLink(temporary.toPath())) {
-            throw SecurityException(
-                "Временный файл экспорта является ссылкой."
-            )
+        if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+            throw IOException("Не удалось создать директорию: ${parent.path}")
         }
 
         try {
-
-            source.copyTo(
-                temporary,
-                overwrite = true
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING
             )
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            Files.move(
+                source.toPath(),
+                target.toPath(),
+                StandardCopyOption.REPLACE_EXISTING
+            )
+        }
+    }
 
-            try {
-                Files.move(
-                    temporary.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                Files.move(
-                    temporary.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            }
+    private fun copyReplacing(source: File, target: File) {
+        val temporary = File(
+            target.parentFile,
+            ".${target.name}.scriptfx-rollback-${UUID.randomUUID()}"
+        )
 
+        try {
+            source.copyTo(temporary, overwrite = false)
+            moveReplacing(temporary, target)
         } finally {
             if (temporary.exists()) {
                 temporary.delete()
@@ -706,38 +766,14 @@ object NpcExportService {
         }
     }
 
-    private fun writeManifest(
-        destinationRoot: File,
+    private fun writeManifestFile(
+        file: File,
         managedFiles: Map<String, String>
     ) {
-
-        val manifest = File(
-            destinationRoot,
-            MANIFEST
-        )
-
-        val temporary = File(
-            destinationRoot,
-            "$MANIFEST.tmp"
-        )
-
-        if (
-            !isSafePath(destinationRoot, manifest) ||
-            !isSafePath(destinationRoot, temporary)
-        ) {
-            throw SecurityException(
-                "Небезопасный путь манифеста NPC."
-            )
-        }
-
         val jsonObject = JsonObject(
             mapOf(
-                "format" to JsonPrimitive(
-                    "scriptfx-studio-npc-export"
-                ),
-                "version" to JsonPrimitive(
-                    MANIFEST_VERSION
-                ),
+                "format" to JsonPrimitive("scriptfx-studio-npc-export"),
+                "version" to JsonPrimitive(MANIFEST_VERSION),
                 "managedFiles" to JsonObject(
                     managedFiles.toSortedMap().mapValues {
                         JsonPrimitive(it.value)
@@ -746,30 +782,6 @@ object NpcExportService {
             )
         )
 
-        temporary.writeText(
-            jsonObject.toString(),
-            Charsets.UTF_8
-        )
-
-        try {
-            try {
-                Files.move(
-                    temporary.toPath(),
-                    manifest.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
-                Files.move(
-                    temporary.toPath(),
-                    manifest.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING
-                )
-            }
-        } finally {
-            if (temporary.exists()) {
-                temporary.delete()
-            }
-        }
+        file.writeText(jsonObject.toString(), Charsets.UTF_8)
     }
 }
