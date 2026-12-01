@@ -2,18 +2,26 @@
 package net.foxmediax.app.project
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
+import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.ClosedWatchServiceException
 import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.nio.file.StandardWatchEventKinds.ENTRY_CREATE
 import java.nio.file.StandardWatchEventKinds.ENTRY_DELETE
 import java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY
 import java.nio.file.StandardWatchEventKinds.OVERFLOW
 import java.nio.file.WatchKey
 import java.nio.file.WatchService
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -21,11 +29,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Автоматически экспортирует изменения проекта Studio
  * в привязанную папку Minecraft.
  *
- * Отслеживает только файлы, поддерживаемые протоколом
- * синхронизации ScriptFX.
- *
- * Перед экспортом использует существующий ExportService,
- * поэтому сохраняются проверки конфликтов и ownership manifest.
+ * После успешного экспорта создаёт IPC-запрос для клиента
+ * Minecraft. Клиент использует своё действующее соединение
+ * с сервером для отправки проекта.
  */
 class ProjectAutoExportWatcher(
     projectRoot: File
@@ -46,6 +52,14 @@ class ProjectAutoExportWatcher(
     private val manifestJson = Json {
         ignoreUnknownKeys = true
     }
+
+    private data class PendingSync(
+        val resultsDirectory: Path,
+        val createdAtMillis: Long
+    )
+
+    private val pendingSyncRequests =
+        ConcurrentHashMap<String, PendingSync>()
 
     fun start() {
         if (closed.get()) return
@@ -108,6 +122,8 @@ class ProjectAutoExportWatcher(
 
             while (!closed.get()) {
 
+                pollSyncResults()
+
                 val key = service.poll(
                     POLL_INTERVAL_MS,
                     TimeUnit.MILLISECONDS
@@ -137,7 +153,6 @@ class ProjectAutoExportWatcher(
                                 .resolve(relativePath)
                                 .normalize()
 
-                            // Регистрируем новые вложенные папки.
                             if (
                                 event.kind() == ENTRY_CREATE &&
                                 !Files.isSymbolicLink(changedPath) &&
@@ -156,8 +171,6 @@ class ProjectAutoExportWatcher(
                             if (isRuntimeFile(changedPath)) {
                                 hasPendingChanges = true
 
-                                // Каждое новое событие продлевает
-                                // задержку, чтобы дождаться окончания записи.
                                 exportDeadline =
                                     System.currentTimeMillis() +
                                             DEBOUNCE_MS
@@ -244,7 +257,7 @@ class ProjectAutoExportWatcher(
 
     /**
      * Проверяет, является ли путь runtime-файлом,
-     * который может передаваться через ProjectSyncRules.
+     * который поддерживается сетевым протоколом ScriptFX.
      */
     private fun isRuntimeFile(path: Path): Boolean {
 
@@ -353,23 +366,36 @@ class ProjectAutoExportWatcher(
 
             val exportPath = manifest.exportPath.trim()
 
-            // Автоэкспорт работает только для проектов,
-            // у которых настроена папка Minecraft.
             if (exportPath.isBlank()) {
                 return
             }
 
             val target = File(exportPath).absoluteFile
 
+            val targetPath = target.toPath()
+                .toAbsolutePath()
+                .normalize()
+
             val canonicalRoot = root.toFile()
                 .canonicalFile
                 .toPath()
 
+            if (
+                Files.isSymbolicLink(targetPath) ||
+                !Files.isDirectory(
+                    targetPath,
+                    LinkOption.NOFOLLOW_LINKS
+                )
+            ) {
+                report(
+                    "Автоэкспорт отменён: папка Minecraft недоступна."
+                )
+                return
+            }
+
             val canonicalTarget = target.canonicalFile
                 .toPath()
 
-            // Не допускаем экспорта внутрь исходного проекта
-            // или в его родительскую директорию.
             if (
                 canonicalTarget.startsWith(canonicalRoot) ||
                 canonicalRoot.startsWith(canonicalTarget)
@@ -390,6 +416,9 @@ class ProjectAutoExportWatcher(
                 report(
                     "Автоэкспорт завершён: ${result.message}"
                 )
+
+                queueRemoteSync(targetPath)
+
             } else {
                 report(
                     "Автоэкспорт не выполнен: ${result.message}"
@@ -404,6 +433,352 @@ class ProjectAutoExportWatcher(
         }
     }
 
+    /**
+     * Создаёт запрос для клиента Minecraft.
+     *
+     * Запрос не содержит произвольного пути к проекту.
+     * Передаётся только проверенный projectId.
+     */
+    private fun queueRemoteSync(
+        minecraftRoot: Path
+    ) {
+        try {
+            val rawProjectName = root.fileName
+                ?.toString()
+                ?: throw IOException("Не удалось определить имя проекта.")
+
+            // Должно совпадать с sanitize() в ExportService.
+            val projectId = rawProjectName
+                .replace(Regex("""[\\/:*?"<>|]"""), "_")
+                .trim()
+                .let {
+                    if (
+                        it.isBlank() ||
+                        it == "." ||
+                        it == ".."
+                    ) {
+                        "project"
+                    } else {
+                        it
+                    }
+                }
+
+            if (!PROJECT_ID_PATTERN.matches(projectId)) {
+                report(
+                    "Автосинхронизация пропущена: " +
+                            "недопустимый ID проекта '$projectId'."
+                )
+                return
+            }
+
+            val scriptfxRoot = minecraftRoot
+                .resolve("config")
+                .resolve("scriptfx")
+
+            val projectsRoot = scriptfxRoot.resolve("projects")
+            val exportedProject = projectsRoot.resolve(projectId)
+
+            if (
+                !isSafeExistingDirectory(
+                    minecraftRoot,
+                    exportedProject
+                )
+            ) {
+                report(
+                    "Автосинхронизация пропущена: " +
+                            "экспортированная папка проекта недоступна."
+                )
+                return
+            }
+
+            val ipcRoot = scriptfxRoot.resolve("studio-ipc")
+            val requestRoot = ipcRoot.resolve("requests")
+            val resultRoot = ipcRoot.resolve("results")
+
+            if (
+                !ensureSafeChildDirectories(
+                    minecraftRoot,
+                    requestRoot
+                ) ||
+                !ensureSafeChildDirectories(
+                    minecraftRoot,
+                    resultRoot
+                )
+            ) {
+                throw IOException(
+                    "Не удалось безопасно подготовить папки IPC."
+                )
+            }
+
+            val requestId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+
+            val requestFile = requestRoot.resolve(
+                "$requestId.json"
+            )
+
+            val temporary = requestRoot.resolve(
+                ".$requestId.tmp"
+            )
+
+            val requestJson =
+                """
+                {
+                  "format": "scriptfx-studio-sync",
+                  "version": 1,
+                  "requestId": "$requestId",
+                  "projectId": "$projectId",
+                  "createdAtEpochMillis": $now
+                }
+                """.trimIndent()
+
+            pendingSyncRequests[requestId] = PendingSync(
+                resultsDirectory = resultRoot,
+                createdAtMillis = now
+            )
+
+            try {
+                Files.writeString(
+                    temporary,
+                    requestJson,
+                    Charsets.UTF_8,
+                    StandardOpenOption.CREATE_NEW,
+                    StandardOpenOption.WRITE
+                )
+
+                try {
+                    Files.move(
+                        temporary,
+                        requestFile,
+                        StandardCopyOption.ATOMIC_MOVE
+                    )
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(
+                        temporary,
+                        requestFile
+                    )
+                }
+
+                report(
+                    "Запрос автоматической синхронизации создан: " +
+                            "проект '$projectId'. Ожидаю ответ Minecraft."
+                )
+
+            } catch (error: Exception) {
+                pendingSyncRequests.remove(requestId)
+                throw error
+
+            } finally {
+                Files.deleteIfExists(temporary)
+            }
+
+        } catch (error: Exception) {
+            report(
+                "Не удалось создать запрос сетевой синхронизации: " +
+                        (error.message ?: "неизвестная ошибка")
+            )
+        }
+    }
+
+    /**
+     * Проверяет ответы клиента Minecraft.
+     */
+    private fun pollSyncResults() {
+        val now = System.currentTimeMillis()
+
+        for ((requestId, pending) in pendingSyncRequests.entries) {
+
+            val resultFile = pending.resultsDirectory.resolve(
+                "$requestId.json"
+            )
+
+            if (
+                !Files.exists(
+                    resultFile,
+                    LinkOption.NOFOLLOW_LINKS
+                )
+            ) {
+                if (
+                    now - pending.createdAtMillis >
+                    SYNC_RESPONSE_TIMEOUT_MS
+                ) {
+                    pendingSyncRequests.remove(requestId)
+
+                    report(
+                        "Не получен ответ Minecraft по запросу " +
+                                "$requestId. Запрос мог остаться в очереди."
+                    )
+                }
+
+                continue
+            }
+
+            try {
+                if (
+                    Files.isSymbolicLink(resultFile) ||
+                    !Files.isRegularFile(
+                        resultFile,
+                        LinkOption.NOFOLLOW_LINKS
+                    ) ||
+                    Files.size(resultFile) > MAX_RESULT_BYTES
+                ) {
+                    throw IOException(
+                        "Файл результата IPC имеет недопустимый тип или размер."
+                    )
+                }
+
+                val response = manifestJson.parseToJsonElement(
+                    Files.readString(resultFile)
+                ).jsonObject
+
+                val format = response["format"]
+                    ?.jsonPrimitive
+                    ?.content
+
+                val responseRequestId = response["requestId"]
+                    ?.jsonPrimitive
+                    ?.content
+
+                val success = response["success"]
+                    ?.jsonPrimitive
+                    ?.content
+                    ?.toBooleanStrictOrNull()
+                    ?: throw IOException(
+                        "В ответе IPC отсутствует success."
+                    )
+
+                if (
+                    format != "scriptfx-studio-sync-result" ||
+                    responseRequestId != requestId
+                ) {
+                    throw IOException(
+                        "Формат или requestId ответа IPC не совпадает."
+                    )
+                }
+
+                val message = response["message"]
+                    ?.jsonPrimitive
+                    ?.content
+                    ?: "Сервер не передал описание результата."
+
+                if (success) {
+                    val files = response["filesTransferred"]
+                        ?.jsonPrimitive
+                        ?.content
+                        ?: "0"
+
+                    val bytes = response["bytesTransferred"]
+                        ?.jsonPrimitive
+                        ?.content
+                        ?: "0"
+
+                    report(
+                        "Сервер подтвердил автоматическую синхронизацию: " +
+                                "$message Файлов: $files, байт: $bytes."
+                    )
+                } else {
+                    report(
+                        "Сервер отклонил автоматическую синхронизацию: " +
+                                message
+                    )
+                }
+
+                Files.deleteIfExists(resultFile)
+                pendingSyncRequests.remove(requestId)
+
+            } catch (error: Exception) {
+                report(
+                    "Не удалось прочитать ответ IPC $requestId: " +
+                            (error.message ?: "неизвестная ошибка")
+                )
+
+                runCatching {
+                    Files.deleteIfExists(resultFile)
+                }
+
+                pendingSyncRequests.remove(requestId)
+            }
+        }
+    }
+
+    private fun isSafeExistingDirectory(
+        base: Path,
+        target: Path
+    ): Boolean {
+        val normalizedBase = base.toAbsolutePath().normalize()
+        val normalizedTarget = target.toAbsolutePath().normalize()
+
+        if (
+            !normalizedTarget.startsWith(normalizedBase) ||
+            Files.isSymbolicLink(normalizedBase) ||
+            !Files.isDirectory(
+                normalizedBase,
+                LinkOption.NOFOLLOW_LINKS
+            )
+        ) {
+            return false
+        }
+
+        var current = normalizedBase
+
+        for (segment in normalizedBase.relativize(normalizedTarget)) {
+            current = current.resolve(segment)
+
+            if (
+                Files.isSymbolicLink(current) ||
+                !Files.isDirectory(
+                    current,
+                    LinkOption.NOFOLLOW_LINKS
+                )
+            ) {
+                return false
+            }
+        }
+
+        return true
+    }
+
+    private fun ensureSafeChildDirectories(
+        base: Path,
+        target: Path
+    ): Boolean {
+        val normalizedBase = base.toAbsolutePath().normalize()
+        val normalizedTarget = target.toAbsolutePath().normalize()
+
+        if (
+            !normalizedTarget.startsWith(normalizedBase) ||
+            Files.isSymbolicLink(normalizedBase) ||
+            !Files.isDirectory(
+                normalizedBase,
+                LinkOption.NOFOLLOW_LINKS
+            )
+        ) {
+            return false
+        }
+
+        var current = normalizedBase
+
+        for (segment in normalizedBase.relativize(normalizedTarget)) {
+            current = current.resolve(segment)
+
+            if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
+                if (
+                    Files.isSymbolicLink(current) ||
+                    !Files.isDirectory(
+                        current,
+                        LinkOption.NOFOLLOW_LINKS
+                    )
+                ) {
+                    return false
+                }
+            } else {
+                Files.createDirectory(current)
+            }
+        }
+
+        return true
+    }
+
     private fun report(message: String) {
         println("ScriptFX Studio AutoExport: $message")
     }
@@ -411,5 +786,11 @@ class ProjectAutoExportWatcher(
     private companion object {
         const val DEBOUNCE_MS = 900L
         const val POLL_INTERVAL_MS = 200L
+        const val SYNC_RESPONSE_TIMEOUT_MS =
+            24L * 60L * 60L * 1000L
+        const val MAX_RESULT_BYTES = 16 * 1024L
+
+        val PROJECT_ID_PATTERN =
+            Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
     }
 }
