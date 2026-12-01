@@ -105,7 +105,7 @@ class ScenarioFileServiceTest {
         val source = createScenario(root, "intro")
         createScenario(root, "opening")
 
-        assertFailsWith<IllegalArgumentException> {
+        assertFailsWith<java.io.IOException> {
             service.rename(root, source, "OPENING")
         }
 
