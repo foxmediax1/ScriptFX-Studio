@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.BorderStroke
@@ -22,26 +21,23 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
 import net.foxmediax.app.project.ExportPreviewService
 import net.foxmediax.app.project.ExportService
 import net.foxmediax.app.project.GraphHistoryStore
 import net.foxmediax.app.project.GraphRecoveryStore
 import net.foxmediax.app.project.ProjectManifest
-
 import net.foxmediax.utils.nodes.GraphIssueSeverity
 import net.foxmediax.utils.nodes.GraphNode
 import net.foxmediax.utils.nodes.NodeGraph
 import net.foxmediax.utils.nodes.NodeGraphHistory
 import net.foxmediax.utils.nodes.ScriptNodeSync
-
 import java.io.File
 import java.util.Date
+import net.foxmediax.app.project.ProjectAutoExportWatcher
 
 enum class CanvasMode {
     NODES,
@@ -72,6 +68,18 @@ fun ProjectWorkspace(
     onBackToHome: () -> Unit,
     initialTab: WorkspaceTab = WorkspaceTab.SCENARIOS
 ) {
+    val autoExportWatcher = remember(projectRoot) {
+        ProjectAutoExportWatcher(projectRoot)
+    }
+
+    DisposableEffect(autoExportWatcher) {
+        autoExportWatcher.start()
+
+        onDispose {
+            autoExportWatcher.close()
+        }
+    }
+
     var tab by remember(projectRoot, initialTab) {
         mutableStateOf(initialTab)
     }
