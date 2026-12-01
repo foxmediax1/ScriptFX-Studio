@@ -38,6 +38,7 @@ import net.foxmediax.utils.nodes.ScriptNodeSync
 import java.io.File
 import java.util.Date
 import net.foxmediax.app.project.ProjectAutoExportWatcher
+import net.foxmediax.app.project.ScenarioFileService
 
 enum class CanvasMode {
     NODES,
@@ -428,6 +429,7 @@ fun PlaceholderPane(name: String) {
 // SCENARIOS PANE
 // =====================================================
 
+
 @Composable
 fun ScenariosPane(
     projectRoot: File,
@@ -444,6 +446,10 @@ fun ScenariosPane(
         File(projectRoot, "scenarios").apply {
             mkdirs()
         }
+    }
+
+    val scenarioFileService = remember(projectRoot) {
+        ScenarioFileService()
     }
 
     fun getScenarioFiles(): List<File> {
@@ -533,6 +539,34 @@ fun ScenariosPane(
     var pendingFocusNodeId by remember {
         mutableStateOf<String?>(null)
     }
+
+    // =====================================================
+    // SCENARIO MANAGEMENT DIALOG STATE
+    // =====================================================
+
+    var renameTarget by remember {
+        mutableStateOf<File?>(null)
+    }
+
+    var renameName by remember {
+        mutableStateOf("")
+    }
+
+    var renameError by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var deleteTarget by remember {
+        mutableStateOf<File?>(null)
+    }
+
+    var deleteError by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    // =====================================================
+    // EDITOR CONTROLLERS
+    // =====================================================
 
     val canvasController = remember {
         NodeCanvasController()
@@ -695,13 +729,11 @@ fun ScenariosPane(
                 }
             }
 
-            // Обновляем контрольную сумму сохранённого состояния.
             graphBaselineFingerprint = graphRecoveryStore.fingerprint(
                 projectRoot,
                 file
             )
 
-            // Удаляем устаревшую аварийную копию.
             runCatching {
                 graphRecoveryStore.clear(
                     projectRoot,
@@ -714,7 +746,6 @@ fun ScenariosPane(
                 )
             }
 
-            // Сохраняем постоянную историю графа.
             if (mode == CanvasMode.NODES) {
 
                 runCatching {
@@ -769,7 +800,6 @@ fun ScenariosPane(
 
     fun openFile(file: File) {
 
-        // Не переключаем сценарий, если предыдущий не удалось сохранить.
         if (dirty && !persist()) {
             return
         }
@@ -781,7 +811,6 @@ fun ScenariosPane(
 
         val previousFile = currentFile
 
-        // Сохраняем историю предыдущего текстового сценария.
         if (
             previousFile != null &&
             mode == CanvasMode.TEXT
@@ -879,7 +908,6 @@ fun ScenariosPane(
                 dirty = false
             }
 
-            // Восстанавливаем историю графа только в нодовом режиме.
             if (mode == CanvasMode.NODES) {
 
                 val recovery = graphRecoveryStore.load(
@@ -930,6 +958,200 @@ fun ScenariosPane(
                 "ScriptFX Studio: не удалось открыть ${file.name}: " +
                         error.message
             )
+        }
+    }
+
+    // =====================================================
+    // CLEAR SCENARIO HISTORY
+    // =====================================================
+
+    fun clearScenarioHistory(file: File) {
+
+        runCatching {
+            graphRecoveryStore.clear(
+                projectRoot,
+                file
+            )
+        }.onFailure {
+            println(
+                "ScriptFX Studio: не удалось очистить резервную копию " +
+                        "${file.name}: ${it.message}"
+            )
+        }
+
+        runCatching {
+            graphHistoryStore.clear(
+                projectRoot,
+                file
+            )
+        }.onFailure {
+            println(
+                "ScriptFX Studio: не удалось очистить историю графа " +
+                        "${file.name}: ${it.message}"
+            )
+        }
+
+        runCatching {
+            textHistoryStore.clear(
+                projectRoot,
+                file
+            )
+        }.onFailure {
+            println(
+                "ScriptFX Studio: не удалось очистить историю текста " +
+                        "${file.name}: ${it.message}"
+            )
+        }
+    }
+
+    // =====================================================
+    // RENAME SCENARIO
+    // =====================================================
+
+    fun renameScenario(
+        source: File,
+        requestedName: String
+    ): Boolean {
+
+        return try {
+
+            val isActive = currentFile == source
+
+            // Сохраняем активный сценарий перед переименованием.
+            if (isActive && dirty && !persist()) {
+                throw IllegalStateException(
+                    "Не удалось сохранить текущий сценарий."
+                )
+            }
+
+            val result = scenarioFileService.rename(
+                projectRoot = projectRoot,
+                scenarioFile = source,
+                requestedName = requestedName
+            )
+
+            val renamed = !result.scenarioFile.canonicalPath.equals(
+                source.canonicalPath,
+                ignoreCase = true
+            )
+
+            if (renamed) {
+                clearScenarioHistory(source)
+            }
+
+            if (isActive) {
+
+                currentFile = result.scenarioFile
+
+                graphBaselineFingerprint = runCatching {
+                    graphRecoveryStore.fingerprint(
+                        projectRoot,
+                        result.scenarioFile
+                    )
+                }.getOrElse {
+                    println(
+                        "ScriptFX Studio: не удалось обновить fingerprint: " +
+                                it.message
+                    )
+                    ""
+                }
+
+                pendingGraphRecovery = null
+                pendingGraphHistory = null
+                pendingRecoveryFile = null
+                showGraphRecoveryDialog = false
+            }
+
+            reloadFiles()
+
+            true
+
+        } catch (error: Exception) {
+
+            renameError = error.message
+                ?: "Не удалось переименовать сценарий."
+
+            false
+        }
+    }
+
+    // =====================================================
+    // CREATE DEFAULT SCENARIO
+    // =====================================================
+
+    fun createDefaultScenario(): File {
+
+        val file = File(
+            scenariosDir,
+            "main.sfxs"
+        )
+
+        val initialGraph = NodeGraph.defaultTemplate()
+
+        file.writeText(
+            ScriptNodeSync.graphToText(
+                initialGraph,
+                includeMeta = true
+            )
+        )
+
+        File(
+            scenariosDir,
+            "main.graph.json"
+        ).writeText(
+            initialGraph.toJson()
+        )
+
+        return file
+    }
+
+    // =====================================================
+    // DELETE SCENARIO
+    // =====================================================
+
+    fun deleteScenario(source: File): Boolean {
+
+        return try {
+
+            val isActive = currentFile == source
+
+            // Сохраняем активный сценарий перед удалением.
+            if (isActive && dirty && !persist()) {
+                throw IllegalStateException(
+                    "Не удалось сохранить текущий сценарий."
+                )
+            }
+
+            scenarioFileService.delete(
+                projectRoot = projectRoot,
+                scenarioFile = source
+            )
+
+            clearScenarioHistory(source)
+
+            reloadFiles()
+
+            if (isActive) {
+
+                // Не позволяем openFile() сохранять удалённый файл.
+                dirty = false
+                currentFile = null
+
+                val nextFile = fileList.firstOrNull()
+                    ?: createDefaultScenario()
+
+                reloadFiles()
+                openFile(nextFile)
+            }
+
+            true
+
+        } catch (error: Exception) {
+
+            deleteError = error.message
+                ?: "Не удалось удалить сценарий."
+
+            false
         }
     }
 
@@ -1254,28 +1476,66 @@ fun ScenariosPane(
                                         Color.Transparent
                                     }
                                 )
-                                .clickable {
-
-                                    if (currentFile != file) {
-                                        openFile(file)
-                                    }
-                                }
                                 .padding(
-                                    horizontal = 12.dp,
-                                    vertical = 11.dp
+                                    start = 12.dp,
+                                    end = 4.dp,
+                                    top = 4.dp,
+                                    bottom = 4.dp
                                 ),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
 
                             Text(
-                                text = file.name,
+                                text = file.nameWithoutExtension,
                                 color = if (selected) {
                                     StudioColors.Text
                                 } else {
                                     StudioColors.TextMuted
                                 },
-                                style = MaterialTheme.typography.bodyMedium
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable {
+                                        if (currentFile != file) {
+                                            openFile(file)
+                                        }
+                                    }
+                                    .padding(vertical = 7.dp)
                             )
+
+                            IconButton(
+                                onClick = {
+                                    renameTarget = file
+                                    renameName = file.nameWithoutExtension
+                                    renameError = null
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Переименовать сценарий",
+                                    tint = StudioColors.TextMuted
+                                )
+                            }
+
+                            TextButton(
+                                onClick = {
+                                    deleteTarget = file
+                                    deleteError = null
+                                },
+                                contentPadding = PaddingValues(
+                                    horizontal = 6.dp,
+                                    vertical = 0.dp
+                                ),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text(
+                                    "×",
+                                    color = StudioColors.Error,
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
                         }
                     }
                 }
@@ -1822,7 +2082,154 @@ fun ScenariosPane(
             )
         }
     }
+
+    // =====================================================
+    // RENAME SCENARIO DIALOG
+    // =====================================================
+
+    renameTarget?.let { target ->
+
+        AlertDialog(
+            onDismissRequest = {
+                renameTarget = null
+                renameError = null
+            },
+
+            title = {
+                Text("Переименовать сценарий")
+            },
+
+            text = {
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+
+                    OutlinedTextField(
+                        value = renameName,
+                        onValueChange = {
+                            renameName = it
+                            renameError = null
+                        },
+                        singleLine = true,
+                        label = {
+                            Text("Название сценария")
+                        },
+                        isError = renameError != null,
+                        supportingText = {
+                            renameError?.let {
+                                Text(
+                                    it,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    )
+                }
+            },
+
+            confirmButton = {
+
+                Button(
+                    onClick = {
+                        if (renameScenario(target, renameName)) {
+                            renameTarget = null
+                            renameError = null
+                        }
+                    },
+                    enabled = renameName.isNotBlank()
+                ) {
+                    Text("Переименовать")
+                }
+            },
+
+            dismissButton = {
+
+                TextButton(
+                    onClick = {
+                        renameTarget = null
+                        renameError = null
+                    }
+                ) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    // =====================================================
+    // DELETE SCENARIO DIALOG
+    // =====================================================
+
+    deleteTarget?.let { target ->
+
+        AlertDialog(
+            onDismissRequest = {
+                deleteTarget = null
+                deleteError = null
+            },
+
+            title = {
+                Text("Удалить сценарий?")
+            },
+
+            text = {
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+
+                    Text(
+                        "Сценарий «${target.nameWithoutExtension}» " +
+                                "и связанный с ним файл графа будут удалены."
+                    )
+
+                    Text(
+                        "Это действие нельзя отменить.",
+                        color = MaterialTheme.colorScheme.error
+                    )
+
+                    deleteError?.let {
+                        Text(
+                            it,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+
+            confirmButton = {
+
+                Button(
+                    onClick = {
+                        if (deleteScenario(target)) {
+                            deleteTarget = null
+                            deleteError = null
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Удалить")
+                }
+            },
+
+            dismissButton = {
+
+                TextButton(
+                    onClick = {
+                        deleteTarget = null
+                        deleteError = null
+                    }
+                ) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
 }
+
 
 // =====================================================
 // CANVAS TOOLBAR
