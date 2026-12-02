@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.npc
 
 import net.foxmediax.app.npc.GeckoGeometryLoader.Cube
@@ -29,16 +30,32 @@ object GeckoUvMapper {
     )
 
     /**
-     * Возвращает UV-развёртку всех присутствующих граней куба.
+     * Возвращает UV-развёртку граней куба.
      *
-     * Для Box UV вычисляются все шесть граней.
-     * Для Per-face UV отсутствующие грани не добавляются.
+     * Box UV:
+     * - вычисляет стандартную раскладку Bedrock;
+     * - учитывает отрицательные размеры UV;
+     * - поддерживает mirror;
+     * - при mirror меняет местами east и west.
+     *
+     * Per-face UV:
+     * - использует только явно заданные грани;
+     * - сохраняет индивидуальные координаты и повороты.
      */
     fun resolve(cube: Cube): Map<Face, FaceUv> {
         val boxUv = cube.uv.boxUv
 
         if (boxUv != null) {
-            return resolveBoxUv(cube, boxUv)
+            val faces = resolveBoxUv(
+                cube = cube,
+                origin = boxUv
+            )
+
+            return if (cube.mirror) {
+                mirrorBoxUv(faces)
+            } else {
+                faces
+            }
         }
 
         val result = linkedMapOf<Face, FaceUv>()
@@ -57,6 +74,18 @@ object GeckoUvMapper {
         return result
     }
 
+    /**
+     * Стандартная Box UV-развёртка Bedrock.
+     *
+     * Порядок координат соответствует направлениям граней
+     * в GeckoGeometryTransform и FACE_SPECS рендерера.
+     *
+     * Важные особенности:
+     * - EAST использует первый боковой участок;
+     * - WEST использует следующий боковой участок;
+     * - UP имеет отрицательные размеры X и Y;
+     * - DOWN имеет отрицательный размер X.
+     */
     private fun resolveBoxUv(
         cube: Cube,
         origin: Vec2
@@ -69,25 +98,64 @@ object GeckoUvMapper {
         val depth = cube.size.z
 
         return linkedMapOf(
+            Face.EAST to FaceUv(
+                face = Face.EAST,
+                uv = Vec2(
+                    u,
+                    v + depth
+                ),
+                uvSize = Vec2(
+                    depth,
+                    height
+                )
+            ),
+
+            Face.WEST to FaceUv(
+                face = Face.WEST,
+                uv = Vec2(
+                    u + depth + width,
+                    v + depth
+                ),
+                uvSize = Vec2(
+                    depth,
+                    height
+                )
+            ),
+
             Face.UP to FaceUv(
                 face = Face.UP,
-                uv = Vec2(u + depth, v),
-                uvSize = Vec2(width, depth)
+                uv = Vec2(
+                    u + depth + width,
+                    v + depth
+                ),
+                uvSize = Vec2(
+                    -width,
+                    -depth
+                )
             ),
 
             Face.DOWN to FaceUv(
                 face = Face.DOWN,
                 uv = Vec2(
-                    u + depth + width,
-                    v + depth
+                    u + depth + width * 2f,
+                    v
                 ),
-                uvSize = Vec2(width, -depth)
+                uvSize = Vec2(
+                    -width,
+                    depth
+                )
             ),
 
-            Face.WEST to FaceUv(
-                face = Face.WEST,
-                uv = Vec2(u, v + depth),
-                uvSize = Vec2(depth, height)
+            Face.SOUTH to FaceUv(
+                face = Face.SOUTH,
+                uv = Vec2(
+                    u + depth * 2f + width,
+                    v + depth
+                ),
+                uvSize = Vec2(
+                    width,
+                    height
+                )
             ),
 
             Face.NORTH to FaceUv(
@@ -96,34 +164,62 @@ object GeckoUvMapper {
                     u + depth,
                     v + depth
                 ),
-                uvSize = Vec2(width, height)
-            ),
-
-            Face.EAST to FaceUv(
-                face = Face.EAST,
-                uv = Vec2(
-                    u + depth + width,
-                    v + depth
-                ),
-                uvSize = Vec2(depth, height)
-            ),
-
-            Face.SOUTH to FaceUv(
-                face = Face.SOUTH,
-                uv = Vec2(
-                    u + depth + width + depth,
-                    v + depth
-                ),
-                uvSize = Vec2(width, height)
+                uvSize = Vec2(
+                    width,
+                    height
+                )
             )
         )
+    }
+
+    /**
+     * Зеркалирует Box UV по горизонтальной оси текстуры.
+     *
+     * Для каждой грани:
+     * 1. Переносит начало UV на противоположную сторону.
+     * 2. Инвертирует ширину UV.
+     *
+     * После этого EAST и WEST меняются местами.
+     *
+     * Работа с отрицательными uvSize сохраняется:
+     * это важно для верхней и нижней граней.
+     */
+    private fun mirrorBoxUv(
+        faces: Map<Face, FaceUv>
+    ): Map<Face, FaceUv> {
+        val result = linkedMapOf<Face, FaceUv>()
+
+        faces.forEach { (sourceFace, faceUv) ->
+            val targetFace = when (sourceFace) {
+                Face.EAST -> Face.WEST
+                Face.WEST -> Face.EAST
+                else -> sourceFace
+            }
+
+            result[targetFace] = faceUv.copy(
+                face = targetFace,
+                uv = Vec2(
+                    x = faceUv.uv.x + faceUv.uvSize.x,
+                    y = faceUv.uv.y
+                ),
+                uvSize = Vec2(
+                    x = -faceUv.uvSize.x,
+                    y = faceUv.uvSize.y
+                )
+            )
+        }
+
+        return result
     }
 
     /**
      * Возвращает четыре UV-вершины в том же порядке,
      * в котором рендерер передаёт вершины грани:
      *
-     * bottom-left, bottom-right, top-right, top-left.
+     * bottom-left,
+     * bottom-right,
+     * top-right,
+     * top-left.
      *
      * Отрицательные uv_size поддерживаются.
      */
