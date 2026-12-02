@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.Canvas
@@ -23,7 +22,6 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -159,9 +157,7 @@ private fun rememberTexturePreviewState(
                     )
                 }
 
-                // Проверяем заголовок и размеры до декодирования.
                 val dimensions = PngTextureHeader.read(bytes)
-
                 val decoded = Image.makeFromEncoded(bytes)
 
                 require(
@@ -191,6 +187,7 @@ private fun rememberTexturePreviewState(
 
 private data class RenderCube(
     val boneName: String,
+    val cubeIndex: Int,
     val vertices: List<GeckoGeometryLoader.Vec3>,
     val sourceCube: GeckoGeometryLoader.Cube
 )
@@ -203,6 +200,7 @@ private data class ProjectedVertex(
 
 private data class RenderTriangle(
     val boneName: String,
+    val cubeIndex: Int,
     val points: List<ProjectedVertex>,
     val uvPoints: List<Offset>,
     val depth: Float,
@@ -253,7 +251,9 @@ fun NpcModelViewport(
     textureFile: File? = null,
     modifier: Modifier = Modifier,
     selectedBoneName: String? = null,
-    onBoneSelected: (String?) -> Unit = {}
+    selectedCubeIndex: Int? = null,
+    onBoneSelected: (String?) -> Unit = {},
+    onCubeSelected: (Int?) -> Unit = {}
 ) {
     var yaw by remember {
         mutableFloatStateOf(-35f)
@@ -276,17 +276,33 @@ fun NpcModelViewport(
             emptyList()
         } else {
             val transformed = GeckoGeometryTransform.transform(geometry)
-            val sourceCubes = geometry.bones.flatMap { it.cubes }
+
+            val sourceCubes = geometry.bones.flatMap { bone ->
+                bone.cubes.mapIndexed { cubeIndex, cube ->
+                    Triple(
+                        bone.name,
+                        cubeIndex,
+                        cube
+                    )
+                }
+            }
 
             check(transformed.size == sourceCubes.size) {
                 "Количество преобразованных кубов не совпадает с исходной геометрией."
             }
 
             transformed.zip(sourceCubes).map { (result, source) ->
+                val (sourceBoneName, cubeIndex, sourceCube) = source
+
+                check(result.boneName == sourceBoneName) {
+                    "Порядок костей преобразованной геометрии не совпадает с исходным."
+                }
+
                 RenderCube(
                     boneName = result.boneName,
+                    cubeIndex = cubeIndex,
                     vertices = result.vertices,
-                    sourceCube = source
+                    sourceCube = sourceCube
                 )
             }
         }
@@ -298,7 +314,8 @@ fun NpcModelViewport(
     val latestPitch = rememberUpdatedState(pitch)
     val latestZoom = rememberUpdatedState(zoom)
     val latestCubes = rememberUpdatedState(transformedCubes)
-    val latestSelectionCallback = rememberUpdatedState(onBoneSelected)
+    val latestBoneSelectionCallback = rememberUpdatedState(onBoneSelected)
+    val latestCubeSelectionCallback = rememberUpdatedState(onCubeSelected)
 
     val textureState = rememberTexturePreviewState(textureFile)
 
@@ -354,7 +371,7 @@ fun NpcModelViewport(
                     }
                     .pointerInput(geometry, viewportSize) {
                         detectTapGestures { tap ->
-                            val boneName = pickBoneAtScreenPoint(
+                            val hit = pickCubeAtScreenPoint(
                                 cubes = latestCubes.value,
                                 point = tap,
                                 viewportWidth = viewportSize.width.toFloat(),
@@ -364,7 +381,13 @@ fun NpcModelViewport(
                                 zoom = latestZoom.value
                             )
 
-                            latestSelectionCallback.value(boneName)
+                            latestBoneSelectionCallback.value(
+                                hit?.boneName
+                            )
+
+                            latestCubeSelectionCallback.value(
+                                hit?.cubeIndex
+                            )
                         }
                     }
             ) {
@@ -376,7 +399,8 @@ fun NpcModelViewport(
                     yaw = yaw,
                     pitch = pitch,
                     zoom = zoom,
-                    selectedBoneName = selectedBoneName
+                    selectedBoneName = selectedBoneName,
+                    selectedCubeIndex = selectedCubeIndex
                 )
             }
 
@@ -459,7 +483,7 @@ fun NpcModelViewport(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "ЛКМ + движение — вращение · Щелчок — выбор кости",
+                "ЛКМ + движение — вращение · Щелчок — выбор кости и куба",
                 color = StudioColors.TextMuted,
                 style = MaterialTheme.typography.labelSmall
             )
@@ -489,7 +513,8 @@ private fun DrawScope.drawModelViewport(
     yaw: Float,
     pitch: Float,
     zoom: Float,
-    selectedBoneName: String?
+    selectedBoneName: String?,
+    selectedCubeIndex: Int?
 ) {
     val width = size.width
     val height = size.height
@@ -595,7 +620,6 @@ private fun DrawScope.drawModelViewport(
                 projected[it]
             }
 
-            // Отбрасываем невидимые стороны граней.
             val facingVertices = points.map {
                 NpcViewportGeometry.ScreenVertex(
                     x = it.x,
@@ -652,6 +676,7 @@ private fun DrawScope.drawModelViewport(
 
                 triangles += RenderTriangle(
                     boneName = cube.boneName,
+                    cubeIndex = cube.cubeIndex,
                     points = trianglePoints,
                     uvPoints = triangleUvs,
                     depth = depth,
@@ -667,7 +692,6 @@ private fun DrawScope.drawModelViewport(
             val secondTriangle =
                 NpcViewportGeometry.QUAD_TRIANGLES[1]
 
-            // Первый треугольник: две внешние стороны.
             addTriangle(
                 triangle = firstTriangle,
                 outlineIndices = listOf(
@@ -677,7 +701,6 @@ private fun DrawScope.drawModelViewport(
                 overlapFirstEdge = false
             )
 
-            // Второй треугольник перекрывает внутреннюю диагональ.
             addTriangle(
                 triangle = secondTriangle,
                 outlineIndices = listOf(
@@ -693,10 +716,18 @@ private fun DrawScope.drawModelViewport(
     triangles
         .sortedBy { it.depth }
         .forEach { triangle ->
+            val isBoneSelected =
+                triangle.boneName == selectedBoneName
+
+            val isCubeSelected =
+                isBoneSelected &&
+                        triangle.cubeIndex == selectedCubeIndex
+
             drawRenderTriangle(
                 triangle = triangle,
                 texture = texture,
-                isSelected = triangle.boneName == selectedBoneName
+                isBoneSelected = isBoneSelected,
+                isCubeSelected = isCubeSelected
             )
         }
 
@@ -744,12 +775,12 @@ private fun projectVertex(
 }
 
 /**
- * Определяет кость под указателем мыши.
+ * Определяет конкретный куб под указателем мыши.
  *
  * Для производительности сначала проверяет ограничивающий
  * прямоугольник грани, затем проверяет попадание в треугольники.
  */
-private fun pickBoneAtScreenPoint(
+private fun pickCubeAtScreenPoint(
     cubes: List<RenderCube>,
     point: Offset,
     viewportWidth: Float,
@@ -757,7 +788,7 @@ private fun pickBoneAtScreenPoint(
     yaw: Float,
     pitch: Float,
     zoom: Float
-): String? {
+): NpcViewportGeometry.PickHit? {
     if (
         viewportWidth <= 0f ||
         viewportHeight <= 0f ||
@@ -848,7 +879,6 @@ private fun pickBoneAtScreenPoint(
                 return@faceLoop
             }
 
-            // Отсекаем грани, далеко расположенные от указателя.
             val boundsMinX = points.minOf { it.x } - 1f
             val boundsMaxX = points.maxOf { it.x } + 1f
             val boundsMinY = points.minOf { it.y } - 1f
@@ -870,13 +900,14 @@ private fun pickBoneAtScreenPoint(
                     boneName = cube.boneName,
                     first = faceVertices[indices[0]],
                     second = faceVertices[indices[1]],
-                    third = faceVertices[indices[2]]
+                    third = faceVertices[indices[2]],
+                    cubeIndex = cube.cubeIndex
                 )
             }
         }
     }
 
-    return NpcViewportGeometry.pickBoneAt(
+    return NpcViewportGeometry.pickCubeAt(
         triangles = candidates,
         x = point.x,
         y = point.y
@@ -886,13 +917,14 @@ private fun pickBoneAtScreenPoint(
 /**
  * Рисует треугольник текстуры либо цветную заглушку.
  *
- * Для выбранной кости добавляет полупрозрачную заливку
- * и более яркий контур.
+ * Выбранная кость подсвечивается фиолетовым,
+ * а выбранный куб — голубым.
  */
 private fun DrawScope.drawRenderTriangle(
     triangle: RenderTriangle,
     texture: ImageBitmap?,
-    isSelected: Boolean
+    isBoneSelected: Boolean,
+    isCubeSelected: Boolean
 ) {
     if (triangle.points.size != 3) {
         return
@@ -940,8 +972,7 @@ private fun DrawScope.drawRenderTriangle(
         )
     }
 
-    // Подсветка выбранной кости.
-    if (isSelected) {
+    if (isBoneSelected) {
         val selectionPath = Path().apply {
             moveTo(screenPoints[0].x, screenPoints[0].y)
             lineTo(screenPoints[1].x, screenPoints[1].y)
@@ -955,19 +986,32 @@ private fun DrawScope.drawRenderTriangle(
         )
     }
 
-    val outlineColor = if (isSelected) {
-        Color(0xFFC7A5FF)
-    } else {
-        Color(0xFF302B45)
+    if (isCubeSelected) {
+        val cubeSelectionPath = Path().apply {
+            moveTo(screenPoints[0].x, screenPoints[0].y)
+            lineTo(screenPoints[1].x, screenPoints[1].y)
+            lineTo(screenPoints[2].x, screenPoints[2].y)
+            close()
+        }
+
+        drawPath(
+            path = cubeSelectionPath,
+            color = Color(0x5542D9FF)
+        )
     }
 
-    val outlineWidth = if (isSelected) {
-        2.2f
-    } else {
-        1f
+    val outlineColor = when {
+        isCubeSelected -> Color(0xFF63E6FF)
+        isBoneSelected -> Color(0xFFC7A5FF)
+        else -> Color(0xFF302B45)
     }
 
-    // Внутренние диагонали не рисуем.
+    val outlineWidth = when {
+        isCubeSelected -> 2.8f
+        isBoneSelected -> 2.2f
+        else -> 1f
+    }
+
     triangle.outlineEdges.forEach { (start, end) ->
         drawLine(
             color = outlineColor,
