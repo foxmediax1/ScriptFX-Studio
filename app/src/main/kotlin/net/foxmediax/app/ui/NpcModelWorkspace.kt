@@ -292,8 +292,8 @@ fun NpcModelWorkspace(
     /**
      * Обновляет UV выбранного куба.
      *
-     * Изменение проходит через общую историю,
-     * поэтому поддерживаются Undo и Redo.
+     * Последовательные движения одной UV-развёртки
+     * объединяются в одну операцию истории.
      */
     fun updateCubeUv(
         boneName: String,
@@ -302,13 +302,16 @@ fun NpcModelWorkspace(
     ) {
         val current = editableGeometry ?: return
 
+        val updated = GeckoGeometryUvEditor.updateCubeUv(
+            geometry = current,
+            boneName = boneName,
+            cubeIndex = cubeIndex,
+            uv = uv
+        )
+
         commitGeometry(
-            GeckoGeometryUvEditor.updateCubeUv(
-                geometry = current,
-                boneName = boneName,
-                cubeIndex = cubeIndex,
-                uv = uv
-            )
+            updatedGeometry = updated,
+            mergeKey = "uv:$boneName:$cubeIndex"
         )
     }
 
@@ -785,6 +788,10 @@ fun NpcModelWorkspace(
     val canRemoveCube = hasActiveCube &&
             !isSavingModel
 
+    val uvSelectedCube = structureBone
+        ?.cubes
+        ?.getOrNull(selectedCubeIndex ?: -1)
+
     Column(
         modifier = modifier
     ) {
@@ -876,19 +883,55 @@ fun NpcModelWorkspace(
                 .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            NpcModelViewport(
-                geometry = editableGeometry,
-                textureFile = textureFile,
+            Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),
-                selectedBoneName = selectedBoneName,
-                selectedCubeIndex = selectedCubeIndex,
-                selectedCubeIndices = selectedCubeIndices,
-                onBoneSelected = ::selectBone,
-                onCubeSelected = ::selectSingleCube,
-                onCubeTransformChanged = ::updateCubeTransform
-            )
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                NpcModelViewport(
+                    geometry = editableGeometry,
+                    textureFile = textureFile,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    selectedBoneName = selectedBoneName,
+                    selectedCubeIndex = selectedCubeIndex,
+                    selectedCubeIndices = selectedCubeIndices,
+                    onBoneSelected = ::selectBone,
+                    onCubeSelected = ::selectSingleCube,
+                    onCubeTransformChanged = ::updateCubeTransform
+                )
+
+                if (
+                    uvSelectedCube != null &&
+                    selectedBoneName != null &&
+                    selectedCubeIndex != null
+                ) {
+                    NpcUvViewport(
+                        cube = uvSelectedCube,
+                        textureFile = textureFile,
+                        textureWidth = editableGeometry
+                            ?.description
+                            ?.textureWidth
+                            ?: 64,
+                        textureHeight = editableGeometry
+                            ?.description
+                            ?.textureHeight
+                            ?: 64,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(230.dp),
+                        onUvChanged = { updatedUv ->
+                            updateCubeUv(
+                                selectedBoneName,
+                                selectedCubeIndex,
+                                updatedUv
+                            )
+                        }
+                    )
+                }
+            }
 
             NpcBoneInspector(
                 geometry = editableGeometry,
