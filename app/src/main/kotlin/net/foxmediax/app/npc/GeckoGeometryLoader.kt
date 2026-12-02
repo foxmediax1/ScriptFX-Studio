@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.npc
 
 import kotlinx.serialization.json.Json
@@ -16,7 +15,7 @@ import java.io.IOException
  * Parses GeckoLib / Minecraft Bedrock-style geometry JSON.
  *
  * This class intentionally has no Compose, Minecraft or rendering dependencies.
- * It produces a renderer-independent geometry model for the future NPC viewport.
+ * It produces a renderer-independent geometry model for the NPC viewport.
  */
 object GeckoGeometryLoader {
 
@@ -77,7 +76,7 @@ object GeckoGeometryLoader {
         val size: Vec3,
         val pivot: Vec3? = null,
         val rotation: Vec3? = null,
-        val inflate: Float = 0f,
+        val inflate: Float? = null,
         val mirror: Boolean = false,
         val uv: CubeUv
     )
@@ -89,7 +88,8 @@ object GeckoGeometryLoader {
         val rotation: Vec3? = null,
         val cubes: List<Cube> = emptyList(),
         val reset: Boolean = false,
-        val mirror: Boolean = false
+        val mirror: Boolean = false,
+        val inflate: Float = 0f
     )
 
     data class Geometry(
@@ -117,15 +117,21 @@ object GeckoGeometryLoader {
     @Throws(IOException::class, IllegalArgumentException::class)
     fun load(file: File): Model {
         if (!file.exists()) {
-            throw IOException("Файл модели не найден: ${file.absolutePath}")
+            throw IOException(
+                "Файл модели не найден: ${file.absolutePath}"
+            )
         }
 
         if (!file.isFile) {
-            throw IOException("Путь модели не является файлом.")
+            throw IOException(
+                "Путь модели не является файлом."
+            )
         }
 
         if (file.length() > MAX_JSON_BYTES) {
-            throw IOException("Файл геометрии превышает лимит 32 MB.")
+            throw IOException(
+                "Файл геометрии превышает лимит 32 MB."
+            )
         }
 
         val content = file.readText(Charsets.UTF_8)
@@ -140,7 +146,9 @@ object GeckoGeometryLoader {
             "JSON геометрии пуст."
         }
 
-        require(content.toByteArray(Charsets.UTF_8).size <= MAX_JSON_BYTES) {
+        require(
+            content.toByteArray(Charsets.UTF_8).size <= MAX_JSON_BYTES
+        ) {
             "JSON геометрии превышает лимит 32 MB."
         }
 
@@ -153,7 +161,9 @@ object GeckoGeometryLoader {
             )
         }
 
-        val formatVersion = root["format_version"]?.stringOrNull("format_version")
+        val formatVersion =
+            root["format_version"]?.stringOrNull("format_version")
+
         val rawGeometries = root["minecraft:geometry"]
             ?: root["geometry"]
             ?: throw IllegalArgumentException(
@@ -270,6 +280,7 @@ object GeckoGeometryLoader {
         validateBoneHierarchy(identifier, bones)
 
         val totalCubes = bones.sumOf { it.cubes.size }
+
         require(totalCubes <= MAX_CUBES) {
             "Геометрия '$identifier' превышает лимит кубов."
         }
@@ -294,17 +305,39 @@ object GeckoGeometryLoader {
 
         validateName(name, "bone.name")
 
-        val parent = obj["parent"]?.stringOrNull("bone[$index].parent")
-        parent?.let { validateName(it, "bone.parent") }
+        val parent = obj["parent"]
+            ?.stringOrNull("bone[$index].parent")
 
-        val pivot = obj["pivot"]?.vec3("bone[$name].pivot") ?: Vec3.ZERO
-        val rotation = obj["rotation"]?.vec3("bone[$name].rotation")
+        parent?.let {
+            validateName(it, "bone.parent")
+        }
 
-        val reset = obj["reset"]?.booleanOrNull("bone[$name].reset") ?: false
-        val mirror = obj["mirror"]?.booleanOrNull("bone[$name].mirror") ?: false
+        val pivot = obj["pivot"]
+            ?.vec3("bone[$name].pivot")
+            ?: Vec3.ZERO
 
-        val rawCubes = obj["cubes"]?.asArray("bone[$name].cubes")
-            ?: JsonArray(emptyList())
+        val rotation = obj["rotation"]
+            ?.vec3("bone[$name].rotation")
+
+        val inflate = obj["inflate"]
+            ?.floatOrNull("bone[$name].inflate")
+            ?: 0f
+
+        require(inflate in -64f..64f) {
+            "inflate кости '$name' выходит за допустимый диапазон."
+        }
+
+        val reset = obj["reset"]
+            ?.booleanOrNull("bone[$name].reset")
+            ?: false
+
+        val mirror = obj["mirror"]
+            ?.booleanOrNull("bone[$name].mirror")
+            ?: false
+
+        val rawCubes = obj["cubes"]?.asArray(
+            "bone[$name].cubes"
+        ) ?: JsonArray(emptyList())
 
         require(rawCubes.size <= MAX_CUBES) {
             "Кость '$name' содержит слишком много кубов."
@@ -312,10 +345,10 @@ object GeckoGeometryLoader {
 
         val cubes = rawCubes.mapIndexed { cubeIndex, cubeElement ->
             parseCube(
-                cubeElement,
-                geometryIdentifier,
-                name,
-                cubeIndex
+                element = cubeElement,
+                geometryIdentifier = geometryIdentifier,
+                boneName = name,
+                index = cubeIndex
             )
         }
 
@@ -326,7 +359,8 @@ object GeckoGeometryLoader {
             rotation = rotation,
             cubes = cubes,
             reset = reset,
-            mirror = mirror
+            mirror = mirror,
+            inflate = inflate
         )
     }
 
@@ -338,42 +372,60 @@ object GeckoGeometryLoader {
     ): Cube {
         val obj = element.asObject("cube[$index]")
 
-        val origin = obj["origin"]?.vec3("cube[$index].origin")
+        val origin = obj["origin"]
+            ?.vec3("cube[$index].origin")
             ?: throw IllegalArgumentException(
                 "У куба [$index] отсутствует origin."
             )
 
-        val size = obj["size"]?.vec3("cube[$index].size")
+        val size = obj["size"]
+            ?.vec3("cube[$index].size")
             ?: throw IllegalArgumentException(
                 "У куба [$index] отсутствует size."
             )
 
-        require(size.x >= 0f && size.y >= 0f && size.z >= 0f) {
+        require(
+            size.x >= 0f &&
+                    size.y >= 0f &&
+                    size.z >= 0f
+        ) {
             "Размеры куба должны быть неотрицательными."
         }
 
-        require(size.x <= MAX_COORDINATE_ABS &&
-                size.y <= MAX_COORDINATE_ABS &&
-                size.z <= MAX_COORDINATE_ABS) {
+        require(
+            size.x <= MAX_COORDINATE_ABS &&
+                    size.y <= MAX_COORDINATE_ABS &&
+                    size.z <= MAX_COORDINATE_ABS
+        ) {
             "Размер куба слишком большой."
         }
 
-        val pivot = obj["pivot"]?.vec3("cube[$index].pivot")
-        val rotation = obj["rotation"]?.vec3("cube[$index].rotation")
+        val pivot = obj["pivot"]
+            ?.vec3("cube[$index].pivot")
 
-        val inflate = obj["inflate"]?.floatOrNull("cube[$index].inflate") ?: 0f
-        require(inflate in -64f..64f) {
-            "inflate куба выходит за допустимый диапазон."
+        val rotation = obj["rotation"]
+            ?.vec3("cube[$index].rotation")
+
+        val inflate = obj["inflate"]
+            ?.floatOrNull("cube[$index].inflate")
+
+        require(inflate == null || inflate in -64f..64f) {
+            "inflate куба '$boneName[$index]' выходит за допустимый диапазон."
         }
 
-        val mirror = obj["mirror"]?.booleanOrNull("cube[$index].mirror") ?: false
+        val mirror = obj["mirror"]
+            ?.booleanOrNull("cube[$index].mirror")
+            ?: false
 
         val uvElement = obj["uv"]
             ?: throw IllegalArgumentException(
                 "У куба [$index] отсутствует uv."
             )
 
-        val uv = parseUv(uvElement, "cube[$index].uv")
+        val uv = parseUv(
+            uvElement,
+            "cube[$index].uv"
+        )
 
         return Cube(
             origin = origin,
@@ -406,16 +458,21 @@ object GeckoGeometryLoader {
                 val faces = element.entries.associate { (faceName, faceElement) ->
                     validateName(faceName, "$path.face")
 
-                    val face = faceElement.asObject("$path.$faceName")
-                    val uv = face["uv"]?.vec2("$path.$faceName.uv")
-                        ?: throw IllegalArgumentException(
-                            "$path.$faceName не содержит uv."
-                        )
+                    val face = faceElement.asObject(
+                        "$path.$faceName"
+                    )
 
-                    val uvSize = face["uv_size"]?.vec2("$path.$faceName.uv_size")
-                        ?: throw IllegalArgumentException(
-                            "$path.$faceName не содержит uv_size."
-                        )
+                    val uv = face["uv"]?.vec2(
+                        "$path.$faceName.uv"
+                    ) ?: throw IllegalArgumentException(
+                        "$path.$faceName не содержит uv."
+                    )
+
+                    val uvSize = face["uv_size"]?.vec2(
+                        "$path.$faceName.uv_size"
+                    ) ?: throw IllegalArgumentException(
+                        "$path.$faceName не содержит uv_size."
+                    )
 
                     faceName to CubeFaceUv(
                         uv = uv,
@@ -473,6 +530,7 @@ object GeckoGeometryLoader {
                 require(visited.add(current)) {
                     "Обнаружен цикл в иерархии костей: '$current'."
                 }
+
                 current = parents[current]
             }
         }
@@ -493,14 +551,19 @@ object GeckoGeometryLoader {
 
     private fun JsonElement.asObject(path: String): JsonObject =
         this as? JsonObject
-            ?: throw IllegalArgumentException("$path должен быть JSON-объектом.")
+            ?: throw IllegalArgumentException(
+                "$path должен быть JSON-объектом."
+            )
 
     private fun JsonElement.asArray(path: String): JsonArray =
         this as? JsonArray
-            ?: throw IllegalArgumentException("$path должен быть JSON-массивом.")
+            ?: throw IllegalArgumentException(
+                "$path должен быть JSON-массивом."
+            )
 
     private fun JsonElement.vec2(path: String): Vec2 {
         val array = asArray(path)
+
         require(array.size == 2) {
             "$path должен содержать ровно 2 числа."
         }
@@ -513,6 +576,7 @@ object GeckoGeometryLoader {
 
     private fun JsonElement.vec3(path: String): Vec3 {
         val array = asArray(path)
+
         require(array.size == 3) {
             "$path должен содержать ровно 3 числа."
         }
@@ -526,7 +590,9 @@ object GeckoGeometryLoader {
 
     private fun JsonElement.stringOrNull(path: String): String {
         val primitive = this as? JsonPrimitive
-            ?: throw IllegalArgumentException("$path должен быть строкой.")
+            ?: throw IllegalArgumentException(
+                "$path должен быть строкой."
+            )
 
         require(primitive.isString) {
             "$path должен быть строкой."
@@ -537,18 +603,26 @@ object GeckoGeometryLoader {
 
     private fun JsonElement.intOrNull(path: String): Int {
         val primitive = this as? JsonPrimitive
-            ?: throw IllegalArgumentException("$path должен быть числом.")
+            ?: throw IllegalArgumentException(
+                "$path должен быть числом."
+            )
 
         return primitive.content.toIntOrNull()
-            ?: throw IllegalArgumentException("$path должен быть целым числом.")
+            ?: throw IllegalArgumentException(
+                "$path должен быть целым числом."
+            )
     }
 
     private fun JsonElement.floatOrNull(path: String): Float {
         val primitive = this as? JsonPrimitive
-            ?: throw IllegalArgumentException("$path должен быть числом.")
+            ?: throw IllegalArgumentException(
+                "$path должен быть числом."
+            )
 
         val value = primitive.content.toFloatOrNull()
-            ?: throw IllegalArgumentException("$path должен быть числом.")
+            ?: throw IllegalArgumentException(
+                "$path должен быть числом."
+            )
 
         require(value.isFinite()) {
             "$path не может быть NaN или Infinity."
@@ -563,9 +637,13 @@ object GeckoGeometryLoader {
 
     private fun JsonElement.booleanOrNull(path: String): Boolean {
         val primitive = this as? JsonPrimitive
-            ?: throw IllegalArgumentException("$path должен быть boolean.")
+            ?: throw IllegalArgumentException(
+                "$path должен быть boolean."
+            )
 
         return primitive.content.toBooleanStrictOrNull()
-            ?: throw IllegalArgumentException("$path должен быть true или false.")
+            ?: throw IllegalArgumentException(
+                "$path должен быть true или false."
+            )
     }
 }
