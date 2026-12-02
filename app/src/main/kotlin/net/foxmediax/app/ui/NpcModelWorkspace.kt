@@ -119,9 +119,13 @@ fun NpcModelWorkspace(
                 .weight(1f)
                 .fillMaxHeight(),
             selectedBoneName = selectedBoneName,
+            selectedCubeIndex = selectedCubeIndex,
             onBoneSelected = { boneName ->
                 selectedBoneName = boneName
                 selectedCubeIndex = null
+            },
+            onCubeSelected = { cubeIndex ->
+                selectedCubeIndex = cubeIndex
             }
         )
 
