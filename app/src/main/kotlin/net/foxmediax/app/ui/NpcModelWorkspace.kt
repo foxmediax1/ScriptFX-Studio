@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -17,11 +18,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.foxmediax.app.npc.GeckoGeometryEditor
+import net.foxmediax.app.npc.GeckoGeometryExporter
 import net.foxmediax.app.npc.GeckoGeometryGroupEditor
 import net.foxmediax.app.npc.GeckoGeometryHistory
 import net.foxmediax.app.npc.GeckoGeometryLoader
@@ -32,29 +39,53 @@ import kotlin.math.abs
 fun NpcModelWorkspace(
     geometry: GeckoGeometryLoader.Geometry?,
     textureFile: File?,
+    modelFile: File? = null,
+    onModelSaved: (File) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var editableGeometry by remember(geometry) {
+    var editableGeometry by remember(geometry, modelFile) {
         mutableStateOf(geometry)
     }
 
-    var selectedBoneName by remember(geometry) {
+    var originalGeometryState by remember(geometry, modelFile) {
+        mutableStateOf(geometry)
+    }
+
+    var isSavingModel by remember(geometry, modelFile) {
+        mutableStateOf(false)
+    }
+
+    var saveMessage by remember(geometry, modelFile) {
         mutableStateOf<String?>(null)
     }
 
-    var selectedCubeIndex by remember(geometry) {
+    var saveError by remember(geometry, modelFile) {
+        mutableStateOf(false)
+    }
+
+    val coroutineScope = rememberCoroutineScope()
+
+    val hasUnsavedChanges = editableGeometry != null &&
+            originalGeometryState != null &&
+            editableGeometry != originalGeometryState
+
+    var selectedBoneName by remember(geometry, modelFile) {
+        mutableStateOf<String?>(null)
+    }
+
+    var selectedCubeIndex by remember(geometry, modelFile) {
         mutableStateOf<Int?>(null)
     }
 
-    var selectedCubeIndices by remember(geometry) {
+    var selectedCubeIndices by remember(geometry, modelFile) {
         mutableStateOf<Set<Int>>(emptySet())
     }
 
-    val history = remember(geometry) {
+    val history = remember(geometry, modelFile) {
         GeckoGeometryHistory(maxEntries = 100)
     }
 
-    var historyRevision by remember(geometry) {
+    var historyRevision by remember(geometry, modelFile) {
         mutableStateOf(0)
     }
 
@@ -153,6 +184,10 @@ fun NpcModelWorkspace(
         updatedGeometry: GeckoGeometryLoader.Geometry,
         mergeKey: String? = null
     ) {
+        if (isSavingModel) {
+            return
+        }
+
         val current = editableGeometry ?: return
 
         if (current == updatedGeometry) {
@@ -167,6 +202,9 @@ fun NpcModelWorkspace(
 
         editableGeometry = updatedGeometry
         historyRevision++
+
+        saveMessage = null
+        saveError = false
     }
 
     fun updateBoneTransform(
@@ -190,7 +228,7 @@ fun NpcModelWorkspace(
         boneName: String
     ) {
         val current = editableGeometry ?: return
-        val original = geometry ?: return
+        val original = originalGeometryState ?: return
 
         commitGeometry(
             GeckoGeometryEditor.restoreBoneTransform(
@@ -231,7 +269,7 @@ fun NpcModelWorkspace(
         cubeIndex: Int
     ) {
         val current = editableGeometry ?: return
-        val original = geometry ?: return
+        val original = originalGeometryState ?: return
 
         commitGeometry(
             GeckoGeometryEditor.restoreCube(
@@ -256,6 +294,10 @@ fun NpcModelWorkspace(
         origin: GeckoGeometryLoader.Vec3,
         rotation: GeckoGeometryLoader.Vec3
     ) {
+        if (isSavingModel) {
+            return
+        }
+
         val current = editableGeometry ?: return
 
         val bone = current.bones.firstOrNull {
@@ -328,6 +370,10 @@ fun NpcModelWorkspace(
     }
 
     fun undoGeometry() {
+        if (isSavingModel) {
+            return
+        }
+
         val current = editableGeometry ?: return
 
         val restored = history.undo(current)
@@ -335,9 +381,16 @@ fun NpcModelWorkspace(
 
         editableGeometry = restored
         historyRevision++
+
+        saveMessage = null
+        saveError = false
     }
 
     fun redoGeometry() {
+        if (isSavingModel) {
+            return
+        }
+
         val current = editableGeometry ?: return
 
         val restored = history.redo(current)
@@ -345,6 +398,51 @@ fun NpcModelWorkspace(
 
         editableGeometry = restored
         historyRevision++
+
+        saveMessage = null
+        saveError = false
+    }
+
+    fun saveGeometry() {
+        val sourceFile = modelFile ?: return
+        val original = originalGeometryState ?: return
+        val updated = editableGeometry ?: return
+
+        if (isSavingModel || original == updated) {
+            return
+        }
+
+        isSavingModel = true
+        saveMessage = "Сохранение модели..."
+        saveError = false
+
+        coroutineScope.launch {
+            try {
+                val savedFile = withContext(Dispatchers.IO) {
+                    GeckoGeometryExporter.save(
+                        sourceFile = sourceFile,
+                        originalGeometry = original,
+                        updatedGeometry = updated
+                    )
+                }
+
+                originalGeometryState = updated
+
+                saveMessage = "Модель сохранена: ${savedFile.name}"
+                saveError = false
+
+                onModelSaved(savedFile)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                saveMessage = error.message
+                    ?: "Не удалось сохранить модель."
+
+                saveError = true
+            } finally {
+                isSavingModel = false
+            }
+        }
     }
 
     Column(
@@ -368,17 +466,68 @@ fun NpcModelWorkspace(
 
             TextButton(
                 onClick = ::undoGeometry,
-                enabled = canUndo
+                enabled = canUndo && !isSavingModel
             ) {
                 Text("↶ Отменить")
             }
 
             TextButton(
                 onClick = ::redoGeometry,
-                enabled = canRedo
+                enabled = canRedo && !isSavingModel
             ) {
                 Text("↷ Повторить")
             }
+
+            Button(
+                onClick = ::saveGeometry,
+                enabled = modelFile != null &&
+                        hasUnsavedChanges &&
+                        !isSavingModel
+            ) {
+                Text(
+                    if (isSavingModel) {
+                        "Сохранение..."
+                    } else {
+                        "Сохранить модель"
+                    }
+                )
+            }
+        }
+
+        if (saveMessage != null) {
+            Text(
+                text = saveMessage!!,
+                color = if (saveError) {
+                    StudioColors.Error
+                } else {
+                    StudioColors.Success
+                },
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(
+                    horizontal = 10.dp,
+                    vertical = 3.dp
+                )
+            )
+        } else if (modelFile == null) {
+            Text(
+                "Сохранение доступно для импортированных моделей GeckoLib.",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(
+                    horizontal = 10.dp,
+                    vertical = 3.dp
+                )
+            )
+        } else if (!hasUnsavedChanges) {
+            Text(
+                "Все изменения сохранены.",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(
+                    horizontal = 10.dp,
+                    vertical = 3.dp
+                )
+            )
         }
 
         Row(
@@ -403,7 +552,7 @@ fun NpcModelWorkspace(
 
             NpcBoneInspector(
                 geometry = editableGeometry,
-                originalGeometry = geometry,
+                originalGeometry = originalGeometryState,
                 selectedBoneName = selectedBoneName,
                 selectedCubeIndex = selectedCubeIndex,
                 selectedCubeIndices = selectedCubeIndices,
@@ -785,7 +934,7 @@ fun NpcBoneInspector(
                 )
 
                 Text(
-                    "Изменения хранятся в текущем предпросмотре. Исходный файл модели не перезаписывается.",
+                    "Изменения можно записать в исходный файл кнопкой «Сохранить модель».",
                     color = StudioColors.TextMuted,
                     style = MaterialTheme.typography.labelSmall
                 )
