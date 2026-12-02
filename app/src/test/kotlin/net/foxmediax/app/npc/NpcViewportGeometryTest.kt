@@ -4,7 +4,9 @@ package net.foxmediax.app.npc
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.assertFailsWith
 
 class NpcViewportGeometryTest {
 
@@ -83,18 +85,21 @@ class NpcViewportGeometryTest {
             vertex(0f, 10f, 40f)
         )
 
-        val first = NpcViewportGeometry.triangleDepth(
-            vertices,
-            NpcViewportGeometry.QUAD_TRIANGLES[0]
+        assertEquals(
+            10f,
+            NpcViewportGeometry.triangleDepth(
+                vertices,
+                NpcViewportGeometry.QUAD_TRIANGLES[0]
+            )
         )
 
-        val second = NpcViewportGeometry.triangleDepth(
-            vertices,
-            NpcViewportGeometry.QUAD_TRIANGLES[1]
+        assertEquals(
+            20f,
+            NpcViewportGeometry.triangleDepth(
+                vertices,
+                NpcViewportGeometry.QUAD_TRIANGLES[1]
+            )
         )
-
-        assertEquals(10f, first)
-        assertEquals(20f, second)
     }
 
     @Test
@@ -106,13 +111,106 @@ class NpcViewportGeometryTest {
             vertex(0f, 10f)
         )
 
-        assertFailsWithIllegalArgument {
+        assertFailsWith<IllegalArgumentException> {
             NpcViewportGeometry.triangleDepth(
                 vertices,
                 NpcViewportGeometry.Triangle(0, 1, 5)
             )
         }
     }
+
+    @Test
+    fun `selects bone inside triangle`() {
+        val triangles = listOf(
+            pickTriangle("head", 0f)
+        )
+
+        assertEquals(
+            "head",
+            NpcViewportGeometry.pickBoneAt(
+                triangles = triangles,
+                x = 2f,
+                y = 2f
+            )
+        )
+    }
+
+    @Test
+    fun `returns null outside all triangles`() {
+        val triangles = listOf(
+            pickTriangle("head", 0f)
+        )
+
+        assertNull(
+            NpcViewportGeometry.pickBoneAt(
+                triangles = triangles,
+                x = 20f,
+                y = 20f
+            )
+        )
+    }
+
+    @Test
+    fun `selects nearest bone when triangles overlap`() {
+        val triangles = listOf(
+            pickTriangle("body", 5f),
+            pickTriangle("head", 15f),
+            pickTriangle("arm", 9f)
+        )
+
+        assertEquals(
+            "head",
+            NpcViewportGeometry.pickBoneAt(
+                triangles = triangles,
+                x = 2f,
+                y = 2f
+            )
+        )
+    }
+
+    @Test
+    fun `selects triangle on its edge`() {
+        val triangles = listOf(
+            pickTriangle("arm", 3f)
+        )
+
+        assertEquals(
+            "arm",
+            NpcViewportGeometry.pickBoneAt(
+                triangles = triangles,
+                x = 5f,
+                y = 5f
+            )
+        )
+    }
+
+    @Test
+    fun `ignores degenerate picking triangle`() {
+        val triangle = NpcViewportGeometry.PickTriangle(
+            boneName = "invalid",
+            first = vertex(0f, 0f),
+            second = vertex(5f, 5f),
+            third = vertex(10f, 10f)
+        )
+
+        assertNull(
+            NpcViewportGeometry.pickBoneAt(
+                triangles = listOf(triangle),
+                x = 5f,
+                y = 5f
+            )
+        )
+    }
+
+    private fun pickTriangle(
+        boneName: String,
+        depth: Float
+    ) = NpcViewportGeometry.PickTriangle(
+        boneName = boneName,
+        first = vertex(0f, 0f, depth),
+        second = vertex(10f, 0f, depth),
+        third = vertex(0f, 10f, depth)
+    )
 
     private fun vertex(
         x: Float,
@@ -123,12 +221,4 @@ class NpcViewportGeometryTest {
         y = y,
         depth = depth
     )
-
-    private fun assertFailsWithIllegalArgument(
-        block: () -> Unit
-    ) {
-        kotlin.test.assertFailsWith<IllegalArgumentException>(
-            block = block
-        )
-    }
 }
