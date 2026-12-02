@@ -21,30 +21,18 @@ object NpcViewportGeometry {
         )
     }
 
-    /**
-     * Разбиение четырёхугольника на два треугольника.
-     *
-     *     3 -------- 2
-     *     |        / |
-     *     |      /   |
-     *     |    /     |
-     *     |  /       |
-     *     0 -------- 1
-     */
+    data class PickTriangle(
+        val boneName: String,
+        val first: ScreenVertex,
+        val second: ScreenVertex,
+        val third: ScreenVertex
+    )
+
     val QUAD_TRIANGLES = listOf(
         Triangle(0, 1, 2),
         Triangle(0, 2, 3)
     )
 
-    /**
-     * Проверяет направление обхода вершин
-     * проецированной грани.
-     *
-     * Для используемого в предпросмотре порядка вершин
-     * положительная площадь соответствует лицевой стороне.
-     *
-     * Обратные грани и вырожденные полигоны пропускаются.
-     */
     fun isFrontFacing(
         vertices: List<ScreenVertex>
     ): Boolean {
@@ -66,15 +54,6 @@ object NpcViewportGeometry {
         return twiceArea > 0.0001
     }
 
-    /**
-     * Рассчитывает глубину отдельного треугольника.
-     *
-     * Большая глубина означает, что треугольник ближе
-     * к камере.
-     *
-     * Сортировка по возрастанию позволяет сначала
-     * нарисовать дальние поверхности.
-     */
     fun triangleDepth(
         vertices: List<ScreenVertex>,
         triangle: Triangle
@@ -90,5 +69,98 @@ object NpcViewportGeometry {
                         vertices[triangle.second].depth +
                         vertices[triangle.third].depth
                 ) / 3f
+    }
+
+    /**
+     * Определяет кость под указателем мыши.
+     *
+     * Если под указателем находятся несколько треугольников,
+     * выбирается ближайшая к камере поверхность.
+     */
+    fun pickBoneAt(
+        triangles: List<PickTriangle>,
+        x: Float,
+        y: Float
+    ): String? {
+        if (!x.isFinite() || !y.isFinite()) {
+            return null
+        }
+
+        var selectedBone: String? = null
+        var nearestDepth = Float.NEGATIVE_INFINITY
+
+        triangles.forEach { triangle ->
+            val depth = depthAt(
+                x = x,
+                y = y,
+                first = triangle.first,
+                second = triangle.second,
+                third = triangle.third
+            ) ?: return@forEach
+
+            if (depth > nearestDepth) {
+                nearestDepth = depth
+                selectedBone = triangle.boneName
+            }
+        }
+
+        return selectedBone
+    }
+
+    private fun depthAt(
+        x: Float,
+        y: Float,
+        first: ScreenVertex,
+        second: ScreenVertex,
+        third: ScreenVertex
+    ): Float? {
+        val ax = first.x.toDouble()
+        val ay = first.y.toDouble()
+
+        val bx = second.x.toDouble()
+        val by = second.y.toDouble()
+
+        val cx = third.x.toDouble()
+        val cy = third.y.toDouble()
+
+        val px = x.toDouble()
+        val py = y.toDouble()
+
+        val denominator =
+            (by - cy) * (ax - cx) +
+                    (cx - bx) * (ay - cy)
+
+        if (kotlin.math.abs(denominator) < 0.000001) {
+            return null
+        }
+
+        val weightA = (
+                (by - cy) * (px - cx) +
+                        (cx - bx) * (py - cy)
+                ) / denominator
+
+        val weightB = (
+                (cy - ay) * (px - cx) +
+                        (ax - cx) * (py - cy)
+                ) / denominator
+
+        val weightC = 1.0 - weightA - weightB
+
+        val epsilon = 0.0001
+
+        if (
+            weightA < -epsilon ||
+            weightB < -epsilon ||
+            weightC < -epsilon
+        ) {
+            return null
+        }
+
+        val depth =
+            weightA * first.depth +
+                    weightB * second.depth +
+                    weightC * third.depth
+
+        return depth.toFloat()
     }
 }
