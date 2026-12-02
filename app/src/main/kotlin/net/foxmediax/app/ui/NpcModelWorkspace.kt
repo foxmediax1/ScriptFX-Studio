@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.foxmediax.app.npc.GeckoGeometryCubeStructureExporter
 import net.foxmediax.app.npc.GeckoGeometryEditor
 import net.foxmediax.app.npc.GeckoGeometryExporter
 import net.foxmediax.app.npc.GeckoGeometryGroupEditor
@@ -419,7 +420,7 @@ fun NpcModelWorkspace(
         coroutineScope.launch {
             try {
                 val savedFile = withContext(Dispatchers.IO) {
-                    GeckoGeometryExporter.save(
+                    GeckoGeometryCubeStructureExporter.save(
                         sourceFile = sourceFile,
                         originalGeometry = original,
                         updatedGeometry = updated
