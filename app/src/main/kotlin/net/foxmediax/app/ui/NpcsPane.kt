@@ -482,6 +482,10 @@ fun NpcsPane(projectRoot: File) {
                 ) {
                     NpcModelViewport(
                         geometry = previewState.geometry,
+                        textureFile = resolveNpcTextureFile(
+                            textureReference = definition.texture,
+                            textureFiles = assets?.textures.orEmpty()
+                        ),
                         modifier = Modifier.fillMaxSize()
                     )
 
