@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -36,6 +38,9 @@ import net.foxmediax.app.npc.GeckoGeometryLoader
 import net.foxmediax.app.npc.GeckoGeometryTransform
 import net.foxmediax.app.npc.GeckoUvMapper
 import net.foxmediax.app.npc.NpcViewportGeometry
+import net.foxmediax.app.npc.NpcViewportGizmo
+import net.foxmediax.app.npc.NpcViewportGizmo.Axis
+import net.foxmediax.app.npc.NpcViewportGizmo.Mode
 import net.foxmediax.app.npc.PngTextureHeader
 import org.jetbrains.skia.Image
 import java.io.File
@@ -189,7 +194,11 @@ private data class RenderCube(
     val boneName: String,
     val cubeIndex: Int,
     val vertices: List<GeckoGeometryLoader.Vec3>,
-    val sourceCube: GeckoGeometryLoader.Cube
+    val sourceCube: GeckoGeometryLoader.Cube,
+    val pivot: GeckoGeometryLoader.Vec3,
+    val axisX: GeckoGeometryLoader.Vec3,
+    val axisY: GeckoGeometryLoader.Vec3,
+    val axisZ: GeckoGeometryLoader.Vec3
 )
 
 private data class ProjectedVertex(
@@ -212,6 +221,24 @@ private data class RenderTriangle(
 private data class FaceSpec(
     val face: GeckoUvMapper.Face,
     val indices: IntArray
+)
+
+private data class GizmoProjection(
+    val center: Offset,
+    val axes: Map<Axis, NpcViewportGizmo.Vector2>
+)
+
+private data class GizmoDragState(
+    val mode: Mode,
+    val axis: Axis,
+    val boneName: String,
+    val cubeIndex: Int,
+    val startOrigin: GeckoGeometryLoader.Vec3,
+    val startRotation: GeckoGeometryLoader.Vec3,
+    val axisScreenVector: NpcViewportGizmo.Vector2?,
+    val startAngle: Float,
+    var totalDragX: Float = 0f,
+    var totalDragY: Float = 0f
 )
 
 /**
@@ -253,7 +280,13 @@ fun NpcModelViewport(
     selectedBoneName: String? = null,
     selectedCubeIndex: Int? = null,
     onBoneSelected: (String?) -> Unit = {},
-    onCubeSelected: (Int?) -> Unit = {}
+    onCubeSelected: (Int?) -> Unit = {},
+    onCubeTransformChanged: (
+        String,
+        Int,
+        GeckoGeometryLoader.Vec3,
+        GeckoGeometryLoader.Vec3
+    ) -> Unit = { _, _, _, _ -> }
 ) {
     var yaw by remember {
         mutableFloatStateOf(-35f)
@@ -269,6 +302,14 @@ fun NpcModelViewport(
 
     var viewportSize by remember {
         mutableStateOf(IntSize.Zero)
+    }
+
+    var gizmoMode by remember {
+        mutableStateOf(Mode.MOVE)
+    }
+
+    var activeGizmoDrag by remember {
+        mutableStateOf<GizmoDragState?>(null)
     }
 
     val transformedCubes = remember(geometry) {
@@ -302,7 +343,11 @@ fun NpcModelViewport(
                     boneName = result.boneName,
                     cubeIndex = cubeIndex,
                     vertices = result.vertices,
-                    sourceCube = sourceCube
+                    sourceCube = sourceCube,
+                    pivot = result.pivot,
+                    axisX = result.axisX,
+                    axisY = result.axisY,
+                    axisZ = result.axisZ
                 )
             }
         }
@@ -314,8 +359,15 @@ fun NpcModelViewport(
     val latestPitch = rememberUpdatedState(pitch)
     val latestZoom = rememberUpdatedState(zoom)
     val latestCubes = rememberUpdatedState(transformedCubes)
+
     val latestBoneSelectionCallback = rememberUpdatedState(onBoneSelected)
     val latestCubeSelectionCallback = rememberUpdatedState(onCubeSelected)
+    val latestTransformCallback = rememberUpdatedState(onCubeTransformChanged)
+
+    val latestSelectedBoneName = rememberUpdatedState(selectedBoneName)
+    val latestSelectedCubeIndex = rememberUpdatedState(selectedCubeIndex)
+    val latestGizmoMode = rememberUpdatedState(gizmoMode)
+    val latestViewportSize = rememberUpdatedState(viewportSize)
 
     val textureState = rememberTexturePreviewState(textureFile)
 
@@ -346,6 +398,44 @@ fun NpcModelViewport(
             )
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TextButton(
+                enabled = selectedCubeIndex != null,
+                onClick = {
+                    gizmoMode = Mode.MOVE
+                }
+            ) {
+                Text(
+                    "Перемещение",
+                    color = if (gizmoMode == Mode.MOVE) {
+                        StudioColors.AccentHover
+                    } else {
+                        StudioColors.TextMuted
+                    }
+                )
+            }
+
+            TextButton(
+                enabled = selectedCubeIndex != null,
+                onClick = {
+                    gizmoMode = Mode.ROTATE
+                }
+            ) {
+                Text(
+                    "Вращение",
+                    color = if (gizmoMode == Mode.ROTATE) {
+                        StudioColors.AccentHover
+                    } else {
+                        StudioColors.TextMuted
+                    }
+                )
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -358,24 +448,201 @@ fun NpcModelViewport(
                     .onSizeChanged {
                         viewportSize = it
                     }
-                    .pointerInput(geometry) {
-                        detectDragGestures { change, drag ->
-                            change.consume()
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = { start ->
+                                activeGizmoDrag = null
 
-                            yaw += drag.x * 0.65f
+                                val currentCubes = latestCubes.value
+                                val boneName = latestSelectedBoneName.value
+                                val cubeIndex = latestSelectedCubeIndex.value
+                                val mode = latestGizmoMode.value
+                                val viewport = latestViewportSize.value
 
-                            pitch = (
-                                    pitch + drag.y * 0.45f
-                                    ).coerceIn(-89f, 89f)
-                        }
+                                val selectedCube = currentCubes.firstOrNull {
+                                    it.boneName == boneName &&
+                                            it.cubeIndex == cubeIndex
+                                }
+
+                                if (
+                                    selectedCube != null &&
+                                    viewport.width > 0 &&
+                                    viewport.height > 0
+                                ) {
+                                    val projection = buildCubeGizmoProjection(
+                                        cubes = currentCubes,
+                                        selectedBoneName = boneName,
+                                        selectedCubeIndex = cubeIndex,
+                                        viewportWidth = viewport.width.toFloat(),
+                                        viewportHeight = viewport.height.toFloat(),
+                                        yaw = latestYaw.value,
+                                        pitch = latestPitch.value,
+                                        zoom = latestZoom.value
+                                    )
+
+                                    if (projection != null) {
+                                        val axis = when (mode) {
+                                            Mode.MOVE -> {
+                                                NpcViewportGizmo.pickMoveAxis(
+                                                    pointerX = start.x,
+                                                    pointerY = start.y,
+                                                    centerX = projection.center.x,
+                                                    centerY = projection.center.y,
+                                                    axisVectors = projection.axes
+                                                )
+                                            }
+
+                                            Mode.ROTATE -> {
+                                                NpcViewportGizmo.pickRotationAxis(
+                                                    pointerX = start.x,
+                                                    pointerY = start.y,
+                                                    centerX = projection.center.x,
+                                                    centerY = projection.center.y
+                                                )
+                                            }
+                                        }
+
+                                        if (axis != null) {
+                                            activeGizmoDrag = GizmoDragState(
+                                                mode = mode,
+                                                axis = axis,
+                                                boneName = selectedCube.boneName,
+                                                cubeIndex = selectedCube.cubeIndex,
+                                                startOrigin = selectedCube.sourceCube.origin,
+                                                startRotation = selectedCube.sourceCube.rotation
+                                                    ?: GeckoGeometryLoader.Vec3.ZERO,
+                                                axisScreenVector = projection.axes[axis],
+                                                startAngle = NpcViewportGizmo.angleDegrees(
+                                                    pointerX = start.x,
+                                                    pointerY = start.y,
+                                                    centerX = projection.center.x,
+                                                    centerY = projection.center.y
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            onDragEnd = {
+                                activeGizmoDrag = null
+                            },
+                            onDragCancel = {
+                                activeGizmoDrag = null
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+
+                                val drag = activeGizmoDrag
+
+                                if (drag == null) {
+                                    // Перетаскивание вне манипулятора
+                                    // вращает камеру.
+                                    yaw += dragAmount.x * 0.65f
+
+                                    pitch = (
+                                            pitch + dragAmount.y * 0.45f
+                                            ).coerceIn(-89f, 89f)
+
+                                    return@detectDragGestures
+                                }
+
+                                when (drag.mode) {
+                                    Mode.MOVE -> {
+                                        drag.totalDragX += dragAmount.x
+                                        drag.totalDragY += dragAmount.y
+
+                                        val axisVector = drag.axisScreenVector
+                                            ?: return@detectDragGestures
+
+                                        val amount =
+                                            NpcViewportGizmo.projectDragToAxis(
+                                                dragX = drag.totalDragX,
+                                                dragY = drag.totalDragY,
+                                                axisScreenVector = axisVector
+                                            ) ?: return@detectDragGestures
+
+                                        val coordinate =
+                                            NpcViewportGizmo.component(
+                                                drag.startOrigin,
+                                                drag.axis
+                                            ) + amount
+
+                                        val newOrigin =
+                                            NpcViewportGizmo.withComponent(
+                                                vector = drag.startOrigin,
+                                                axis = drag.axis,
+                                                value = coordinate
+                                            )
+
+                                        latestTransformCallback.value(
+                                            drag.boneName,
+                                            drag.cubeIndex,
+                                            newOrigin,
+                                            drag.startRotation
+                                        )
+                                    }
+
+                                    Mode.ROTATE -> {
+                                        val viewport = latestViewportSize.value
+
+                                        val projection = buildCubeGizmoProjection(
+                                            cubes = latestCubes.value,
+                                            selectedBoneName = drag.boneName,
+                                            selectedCubeIndex = drag.cubeIndex,
+                                            viewportWidth = viewport.width.toFloat(),
+                                            viewportHeight = viewport.height.toFloat(),
+                                            yaw = latestYaw.value,
+                                            pitch = latestPitch.value,
+                                            zoom = latestZoom.value
+                                        ) ?: return@detectDragGestures
+
+                                        val currentAngle =
+                                            NpcViewportGizmo.angleDegrees(
+                                                pointerX = change.position.x,
+                                                pointerY = change.position.y,
+                                                centerX = projection.center.x,
+                                                centerY = projection.center.y
+                                            )
+
+                                        val delta =
+                                            NpcViewportGizmo.angleDeltaDegrees(
+                                                startAngle = drag.startAngle,
+                                                currentAngle = currentAngle
+                                            )
+
+                                        val initialAngle =
+                                            NpcViewportGizmo.component(
+                                                drag.startRotation,
+                                                drag.axis
+                                            )
+
+                                        val newRotation =
+                                            NpcViewportGizmo.withComponent(
+                                                vector = drag.startRotation,
+                                                axis = drag.axis,
+                                                value = initialAngle + delta
+                                            )
+
+                                        latestTransformCallback.value(
+                                            drag.boneName,
+                                            drag.cubeIndex,
+                                            drag.startOrigin,
+                                            newRotation
+                                        )
+                                    }
+                                }
+                            }
+                        )
                     }
-                    .pointerInput(geometry, viewportSize) {
+                    .pointerInput(Unit) {
                         detectTapGestures { tap ->
+                            val viewport = latestViewportSize.value
+
                             val hit = pickCubeAtScreenPoint(
                                 cubes = latestCubes.value,
                                 point = tap,
-                                viewportWidth = viewportSize.width.toFloat(),
-                                viewportHeight = viewportSize.height.toFloat(),
+                                viewportWidth = viewport.width.toFloat(),
+                                viewportHeight = viewport.height.toFloat(),
                                 yaw = latestYaw.value,
                                 pitch = latestPitch.value,
                                 zoom = latestZoom.value
@@ -400,7 +667,8 @@ fun NpcModelViewport(
                     pitch = pitch,
                     zoom = zoom,
                     selectedBoneName = selectedBoneName,
-                    selectedCubeIndex = selectedCubeIndex
+                    selectedCubeIndex = selectedCubeIndex,
+                    gizmoMode = gizmoMode
                 )
             }
 
@@ -483,12 +751,18 @@ fun NpcModelViewport(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "ЛКМ + движение — вращение · Щелчок — выбор кости и куба",
+                text = when (gizmoMode) {
+                    Mode.MOVE ->
+                        "Перетащи стрелку X, Y или Z для перемещения"
+
+                    Mode.ROTATE ->
+                        "Перетащи кольцо X, Y или Z для вращения"
+                },
                 color = StudioColors.TextMuted,
                 style = MaterialTheme.typography.labelSmall
             )
 
-            androidx.compose.material3.TextButton(
+            TextButton(
                 onClick = {
                     yaw = -35f
                     pitch = -15f
@@ -514,7 +788,8 @@ private fun DrawScope.drawModelViewport(
     pitch: Float,
     zoom: Float,
     selectedBoneName: String?,
-    selectedCubeIndex: Int?
+    selectedCubeIndex: Int?,
+    gizmoMode: Mode
 ) {
     val width = size.width
     val height = size.height
@@ -686,14 +961,8 @@ private fun DrawScope.drawModelViewport(
                 )
             }
 
-            val firstTriangle =
-                NpcViewportGeometry.QUAD_TRIANGLES[0]
-
-            val secondTriangle =
-                NpcViewportGeometry.QUAD_TRIANGLES[1]
-
             addTriangle(
-                triangle = firstTriangle,
+                triangle = NpcViewportGeometry.QUAD_TRIANGLES[0],
                 outlineIndices = listOf(
                     0 to 1,
                     1 to 2
@@ -702,7 +971,7 @@ private fun DrawScope.drawModelViewport(
             )
 
             addTriangle(
-                triangle = secondTriangle,
+                triangle = NpcViewportGeometry.QUAD_TRIANGLES[1],
                 outlineIndices = listOf(
                     2 to 3,
                     3 to 0
@@ -730,6 +999,22 @@ private fun DrawScope.drawModelViewport(
                 isCubeSelected = isCubeSelected
             )
         }
+
+    buildCubeGizmoProjection(
+        cubes = cubes,
+        selectedBoneName = selectedBoneName,
+        selectedCubeIndex = selectedCubeIndex,
+        viewportWidth = width,
+        viewportHeight = height,
+        yaw = yaw,
+        pitch = pitch,
+        zoom = zoom
+    )?.let { projection ->
+        drawCubeGizmo(
+            projection = projection,
+            mode = gizmoMode
+        )
+    }
 
     drawCenterMarker(
         x = width * 0.5f,
@@ -775,10 +1060,128 @@ private fun projectVertex(
 }
 
 /**
+ * Строит положение манипулятора и экранные направления осей.
+ */
+private fun buildCubeGizmoProjection(
+    cubes: List<RenderCube>,
+    selectedBoneName: String?,
+    selectedCubeIndex: Int?,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    yaw: Float,
+    pitch: Float,
+    zoom: Float
+): GizmoProjection? {
+    if (
+        viewportWidth <= 0f ||
+        viewportHeight <= 0f ||
+        selectedBoneName == null ||
+        selectedCubeIndex == null
+    ) {
+        return null
+    }
+
+    val cube = cubes.firstOrNull {
+        it.boneName == selectedBoneName &&
+                it.cubeIndex == selectedCubeIndex
+    } ?: return null
+
+    val allVertices = cubes.flatMap {
+        it.vertices
+    }
+
+    if (allVertices.isEmpty()) {
+        return null
+    }
+
+    val minX = allVertices.minOf { it.x }
+    val minY = allVertices.minOf { it.y }
+    val minZ = allVertices.minOf { it.z }
+
+    val maxX = allVertices.maxOf { it.x }
+    val maxY = allVertices.maxOf { it.y }
+    val maxZ = allVertices.maxOf { it.z }
+
+    val centerX = (minX + maxX) * 0.5f
+    val centerY = (minY + maxY) * 0.5f
+    val centerZ = (minZ + maxZ) * 0.5f
+
+    val extent = max(
+        maxX - minX,
+        max(
+            maxY - minY,
+            maxZ - minZ
+        )
+    ).coerceAtLeast(1f)
+
+    val scale = min(
+        viewportWidth,
+        viewportHeight
+    ) * 0.62f / extent * zoom
+
+    val cameraDistance = extent * 4.5f
+
+    val yawRadians = Math.toRadians(
+        yaw.toDouble()
+    ).toFloat()
+
+    val pitchRadians = Math.toRadians(
+        pitch.toDouble()
+    ).toFloat()
+
+    fun project(
+        point: GeckoGeometryLoader.Vec3
+    ): ProjectedVertex {
+        return projectVertex(
+            vertex = point,
+            centerX = centerX,
+            centerY = centerY,
+            centerZ = centerZ,
+            yaw = yawRadians,
+            pitch = pitchRadians,
+            scale = scale,
+            cameraDistance = cameraDistance,
+            screenCenterX = viewportWidth * 0.5f,
+            screenCenterY = viewportHeight * 0.56f
+        )
+    }
+
+    val projectedPivot = project(cube.pivot)
+
+    val center = Offset(
+        projectedPivot.x,
+        projectedPivot.y
+    )
+
+    fun projectAxis(
+        direction: GeckoGeometryLoader.Vec3
+    ): NpcViewportGizmo.Vector2 {
+        val endpoint = project(
+            GeckoGeometryLoader.Vec3(
+                x = cube.pivot.x + direction.x,
+                y = cube.pivot.y + direction.y,
+                z = cube.pivot.z + direction.z
+            )
+        )
+
+        return NpcViewportGizmo.Vector2(
+            x = endpoint.x - center.x,
+            y = endpoint.y - center.y
+        )
+    }
+
+    return GizmoProjection(
+        center = center,
+        axes = mapOf(
+            Axis.X to projectAxis(cube.axisX),
+            Axis.Y to projectAxis(cube.axisY),
+            Axis.Z to projectAxis(cube.axisZ)
+        )
+    )
+}
+
+/**
  * Определяет конкретный куб под указателем мыши.
- *
- * Для производительности сначала проверяет ограничивающий
- * прямоугольник грани, затем проверяет попадание в треугольники.
  */
 private fun pickCubeAtScreenPoint(
     cubes: List<RenderCube>,
@@ -912,6 +1315,117 @@ private fun pickCubeAtScreenPoint(
         x = point.x,
         y = point.y
     )
+}
+
+/**
+ * Отрисовывает манипуляторы выбранного куба.
+ */
+private fun DrawScope.drawCubeGizmo(
+    projection: GizmoProjection,
+    mode: Mode
+) {
+    val center = projection.center
+
+    val colors = mapOf(
+        Axis.X to Color(0xFFFF5D6C),
+        Axis.Y to Color(0xFF69D68E),
+        Axis.Z to Color(0xFF5A9DFF)
+    )
+
+    when (mode) {
+        Mode.MOVE -> {
+            Axis.values().forEach { axis ->
+                val vector = projection.axes[axis]
+                    ?: return@forEach
+
+                val length = sqrt(
+                    vector.x * vector.x +
+                            vector.y * vector.y
+                )
+
+                if (length < 0.001f) {
+                    return@forEach
+                }
+
+                val directionX = vector.x / length
+                val directionY = vector.y / length
+
+                val end = Offset(
+                    center.x + directionX *
+                            NpcViewportGizmo.MOVE_HANDLE_LENGTH,
+                    center.y + directionY *
+                            NpcViewportGizmo.MOVE_HANDLE_LENGTH
+                )
+
+                val color = colors.getValue(axis)
+
+                drawLine(
+                    color = color,
+                    start = center,
+                    end = end,
+                    strokeWidth = 3.5f
+                )
+
+                val perpendicularX = -directionY
+                val perpendicularY = directionX
+
+                val arrowBase = Offset(
+                    end.x - directionX * 11f,
+                    end.y - directionY * 11f
+                )
+
+                val arrow = Path().apply {
+                    moveTo(end.x, end.y)
+
+                    lineTo(
+                        arrowBase.x + perpendicularX * 5f,
+                        arrowBase.y + perpendicularY * 5f
+                    )
+
+                    lineTo(
+                        arrowBase.x - perpendicularX * 5f,
+                        arrowBase.y - perpendicularY * 5f
+                    )
+
+                    close()
+                }
+
+                drawPath(
+                    path = arrow,
+                    color = color
+                )
+
+                drawCircle(
+                    color = color,
+                    radius = 4f,
+                    center = end
+                )
+            }
+
+            drawCircle(
+                color = Color.White,
+                radius = 4f,
+                center = center
+            )
+        }
+
+        Mode.ROTATE -> {
+            NpcViewportGizmo.ROTATION_RADII.forEach { (axis, radius) ->
+                drawCircle(
+                    color = colors.getValue(axis).copy(alpha = 0.9f),
+                    radius = radius,
+                    center = center,
+                    style = Stroke(width = 2.5f)
+                )
+            }
+
+            drawCircle(
+                color = Color.White,
+                radius = 4f,
+                center = center
+            )
+        }
+    }
 }
 
 /**
