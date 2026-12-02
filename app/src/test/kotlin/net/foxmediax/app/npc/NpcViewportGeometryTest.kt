@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.npc
 
 import kotlin.test.Test
@@ -202,14 +201,102 @@ class NpcViewportGeometryTest {
         )
     }
 
+    @Test
+    fun `selects exact cube inside triangle`() {
+        val triangles = listOf(
+            pickTriangle(
+                boneName = "body",
+                cubeIndex = 0,
+                depth = 5f
+            ),
+            pickTriangle(
+                boneName = "body",
+                cubeIndex = 1,
+                depth = 10f
+            )
+        )
+
+        val hit = NpcViewportGeometry.pickCubeAt(
+            triangles = triangles,
+            x = 2f,
+            y = 2f
+        )
+
+        assertEquals(
+            NpcViewportGeometry.PickHit(
+                boneName = "body",
+                cubeIndex = 1,
+                depth = 10f
+            ),
+            hit
+        )
+    }
+
+    @Test
+    fun `selects nearest cube when different cubes overlap`() {
+        val triangles = listOf(
+            pickTriangle("body", 0, 3f),
+            pickTriangle("body", 1, 12f),
+            pickTriangle("arm", 0, 8f)
+        )
+
+        val hit = NpcViewportGeometry.pickCubeAt(
+            triangles = triangles,
+            x = 2f,
+            y = 2f
+        )
+
+        assertEquals("body", hit?.boneName)
+        assertEquals(1, hit?.cubeIndex)
+        assertEquals(12f, hit?.depth)
+    }
+
+    @Test
+    fun `returns null cube hit outside all triangles`() {
+        val hit = NpcViewportGeometry.pickCubeAt(
+            triangles = listOf(
+                pickTriangle("body", 3, 5f)
+            ),
+            x = 50f,
+            y = 50f
+        )
+
+        assertNull(hit)
+    }
+
+    @Test
+    fun `rejects non finite picking coordinates`() {
+        val triangles = listOf(
+            pickTriangle("body", 0, 5f)
+        )
+
+        assertNull(
+            NpcViewportGeometry.pickCubeAt(
+                triangles = triangles,
+                x = Float.NaN,
+                y = 2f
+            )
+        )
+
+        assertNull(
+            NpcViewportGeometry.pickCubeAt(
+                triangles = triangles,
+                x = 2f,
+                y = Float.POSITIVE_INFINITY
+            )
+        )
+    }
+
     private fun pickTriangle(
         boneName: String,
+        cubeIndex: Int = 0,
         depth: Float
     ) = NpcViewportGeometry.PickTriangle(
         boneName = boneName,
         first = vertex(0f, 0f, depth),
         second = vertex(10f, 0f, depth),
-        third = vertex(0f, 10f, depth)
+        third = vertex(0f, 10f, depth),
+        cubeIndex = cubeIndex
     )
 
     private fun vertex(
