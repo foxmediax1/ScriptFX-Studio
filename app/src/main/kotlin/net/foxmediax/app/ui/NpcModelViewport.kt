@@ -37,6 +37,9 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 
 private const val MAX_TEXTURE_FILE_BYTES = 64L * 1024L * 1024L
 private const val MAX_TEXTURE_DIMENSION = 8192
@@ -762,7 +765,16 @@ private fun DrawScope.drawTexturedTriangle(
     }) {
         drawImage(
             image = texture,
-            topLeft = Offset.Zero,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(
+                texture.width,
+                texture.height
+            ),
+            dstOffset = IntOffset.Zero,
+            dstSize = IntSize(
+                texture.width,
+                texture.height
+            ),
             filterQuality = FilterQuality.None
         )
     }
