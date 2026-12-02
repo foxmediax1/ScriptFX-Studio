@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.npc
 
 object NpcViewportGeometry {
@@ -25,7 +24,14 @@ object NpcViewportGeometry {
         val boneName: String,
         val first: ScreenVertex,
         val second: ScreenVertex,
-        val third: ScreenVertex
+        val third: ScreenVertex,
+        val cubeIndex: Int = -1
+    )
+
+    data class PickHit(
+        val boneName: String,
+        val cubeIndex: Int,
+        val depth: Float
     )
 
     val QUAD_TRIANGLES = listOf(
@@ -58,9 +64,9 @@ object NpcViewportGeometry {
         vertices: List<ScreenVertex>,
         triangle: Triangle
     ): Float {
-        val indices = triangle.indices()
-
-        require(indices.all { it in vertices.indices }) {
+        require(
+            triangle.indices().all { it in vertices.indices }
+        ) {
             "Треугольник содержит недопустимый индекс вершины."
         }
 
@@ -72,21 +78,20 @@ object NpcViewportGeometry {
     }
 
     /**
-     * Определяет кость под указателем мыши.
+     * Определяет ближайшую к камере поверхность под указателем.
      *
-     * Если под указателем находятся несколько треугольников,
-     * выбирается ближайшая к камере поверхность.
+     * Возвращает имя кости и индекс куба.
      */
-    fun pickBoneAt(
+    fun pickCubeAt(
         triangles: List<PickTriangle>,
         x: Float,
         y: Float
-    ): String? {
+    ): PickHit? {
         if (!x.isFinite() || !y.isFinite()) {
             return null
         }
 
-        var selectedBone: String? = null
+        var selectedHit: PickHit? = null
         var nearestDepth = Float.NEGATIVE_INFINITY
 
         triangles.forEach { triangle ->
@@ -100,11 +105,31 @@ object NpcViewportGeometry {
 
             if (depth > nearestDepth) {
                 nearestDepth = depth
-                selectedBone = triangle.boneName
+
+                selectedHit = PickHit(
+                    boneName = triangle.boneName,
+                    cubeIndex = triangle.cubeIndex,
+                    depth = depth
+                )
             }
         }
 
-        return selectedBone
+        return selectedHit
+    }
+
+    /**
+     * Совместимость с прежним выбором только кости.
+     */
+    fun pickBoneAt(
+        triangles: List<PickTriangle>,
+        x: Float,
+        y: Float
+    ): String? {
+        return pickCubeAt(
+            triangles = triangles,
+            x = x,
+            y = y
+        )?.boneName
     }
 
     private fun depthAt(
