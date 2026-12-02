@@ -1,19 +1,13 @@
 package net.foxmediax.app.npc
 
-import net.foxmediax.app.npc.GeckoGeometryLoader.Bone
 import net.foxmediax.app.npc.GeckoGeometryLoader.Geometry
 import net.foxmediax.app.npc.GeckoGeometryLoader.Vec3
 
 object GeckoGeometryEditor {
 
     private const val MAX_COORDINATE_ABS = 1_000_000f
+    private const val MAX_INFLATE_ABS = 64f
 
-    /**
-     * Обновляет Pivot и Rotation указанной кости.
-     *
-     * Исходная геометрия не изменяется:
-     * создаётся новая Geometry с обновлённым списком костей.
-     */
     fun updateBoneTransform(
         geometry: Geometry,
         boneName: String,
@@ -37,30 +31,17 @@ object GeckoGeometryEditor {
             "Кость '$boneName' не найдена."
         }
 
-        // Нулевое вращение не требует отдельной трансформации.
-        val normalizedRotation = rotation?.takeUnless {
-            it.x == 0f && it.y == 0f && it.z == 0f
-        }
-
+        val normalizedRotation = normalizeRotation(rotation)
         val updatedBones = geometry.bones.toMutableList()
-        val originalBone = updatedBones[boneIndex]
 
-        updatedBones[boneIndex] = originalBone.copy(
+        updatedBones[boneIndex] = updatedBones[boneIndex].copy(
             pivot = pivot,
             rotation = normalizedRotation
         )
 
-        return geometry.copy(
-            bones = updatedBones
-        )
+        return geometry.copy(bones = updatedBones)
     }
 
-    /**
-     * Восстанавливает Pivot и Rotation одной кости
-     * из исходной импортированной геометрии.
-     *
-     * Остальные параметры и кости не затрагиваются.
-     */
     fun restoreBoneTransform(
         geometry: Geometry,
         originalGeometry: Geometry,
@@ -78,6 +59,139 @@ object GeckoGeometryEditor {
             pivot = originalBone.pivot,
             rotation = originalBone.rotation
         )
+    }
+
+    /**
+     * Изменяет параметры отдельного куба.
+     *
+     * UV и mirror сохраняются из текущего куба.
+     * Исходная Geometry не модифицируется.
+     */
+    fun updateCube(
+        geometry: Geometry,
+        boneName: String,
+        cubeIndex: Int,
+        origin: Vec3,
+        size: Vec3,
+        pivot: Vec3?,
+        rotation: Vec3?,
+        inflate: Float?
+    ): Geometry {
+        require(boneName.isNotBlank()) {
+            "Имя кости не может быть пустым."
+        }
+
+        require(cubeIndex >= 0) {
+            "Индекс куба не может быть отрицательным."
+        }
+
+        validateVector(origin, "Cube Origin")
+        validateVector(size, "Cube Size")
+
+        require(
+            size.x >= 0f &&
+                    size.y >= 0f &&
+                    size.z >= 0f
+        ) {
+            "Размеры куба не могут быть отрицательными."
+        }
+
+        pivot?.let {
+            validateVector(it, "Cube Pivot")
+        }
+
+        rotation?.let {
+            validateVector(it, "Cube Rotation")
+        }
+
+        if (inflate != null) {
+            require(inflate.isFinite()) {
+                "Cube Inflate не может быть NaN или Infinity."
+            }
+
+            require(inflate in -MAX_INFLATE_ABS..MAX_INFLATE_ABS) {
+                "Cube Inflate должен находиться в диапазоне -64..64."
+            }
+        }
+
+        val boneIndex = geometry.bones.indexOfFirst {
+            it.name == boneName
+        }
+
+        require(boneIndex >= 0) {
+            "Кость '$boneName' не найдена."
+        }
+
+        val updatedBones = geometry.bones.toMutableList()
+        val bone = updatedBones[boneIndex]
+
+        require(cubeIndex in bone.cubes.indices) {
+            "Куб №${cubeIndex + 1} не найден в кости '$boneName'."
+        }
+
+        val updatedCubes = bone.cubes.toMutableList()
+        val currentCube = updatedCubes[cubeIndex]
+
+        updatedCubes[cubeIndex] = currentCube.copy(
+            origin = origin,
+            size = size,
+            pivot = pivot,
+            rotation = normalizeRotation(rotation),
+            inflate = inflate
+        )
+
+        updatedBones[boneIndex] = bone.copy(
+            cubes = updatedCubes
+        )
+
+        return geometry.copy(
+            bones = updatedBones
+        )
+    }
+
+    /**
+     * Восстанавливает параметры куба из исходной геометрии.
+     *
+     * Трансформации кости и остальные кубы остаются нетронутыми.
+     */
+    fun restoreCube(
+        geometry: Geometry,
+        originalGeometry: Geometry,
+        boneName: String,
+        cubeIndex: Int
+    ): Geometry {
+        val originalBone = originalGeometry.bones.firstOrNull {
+            it.name == boneName
+        } ?: throw IllegalArgumentException(
+            "Исходная кость '$boneName' не найдена."
+        )
+
+        require(cubeIndex in originalBone.cubes.indices) {
+            "Исходный куб №${cubeIndex + 1} не найден."
+        }
+
+        val originalCube = originalBone.cubes[cubeIndex]
+
+        return updateCube(
+            geometry = geometry,
+            boneName = boneName,
+            cubeIndex = cubeIndex,
+            origin = originalCube.origin,
+            size = originalCube.size,
+            pivot = originalCube.pivot,
+            rotation = originalCube.rotation,
+            inflate = originalCube.inflate
+        )
+    }
+
+    private fun normalizeRotation(
+        rotation: Vec3?
+    ): Vec3? {
+        return rotation?.takeUnless {
+            it.x == 0f &&
+                    it.y == 0f &&
+                    it.z == 0f
+        }
     }
 
     private fun validateVector(
