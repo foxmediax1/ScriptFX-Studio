@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -14,6 +13,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import net.foxmediax.app.npc.GeckoGeometryLoader
 import net.foxmediax.app.npc.NpcDefinition
 import net.foxmediax.app.npc.NpcMode
 import net.foxmediax.app.npc.NpcModelPreset
@@ -63,6 +66,10 @@ fun NpcsPane(projectRoot: File) {
         )
     }
 
+    var previewRevision by remember(projectRoot) {
+        mutableIntStateOf(0)
+    }
+
     var showDeleteDialog by remember {
         mutableStateOf(false)
     }
@@ -78,10 +85,12 @@ fun NpcsPane(projectRoot: File) {
             ?: npcList.firstOrNull()
 
         selectedId = selected?.id
+
         if (selected != null) {
             definition = selected
             isNew = false
             assets = store.assetFiles(selected.id)
+            previewRevision++
         } else {
             assets = null
         }
@@ -89,12 +98,17 @@ fun NpcsPane(projectRoot: File) {
 
     fun chooseNpc(id: String) {
         val selected = npcList.firstOrNull { it.id == id } ?: return
+
         selectedId = selected.id
         definition = selected
         isNew = false
+
         assets = runCatching {
             store.assetFiles(selected.id)
         }.getOrNull()
+
+        previewRevision++
+
         setStatus("Выбран NPC: ${selected.displayName}")
     }
 
@@ -112,19 +126,24 @@ fun NpcsPane(projectRoot: File) {
         selectedId = id
         isNew = true
         assets = null
+        previewRevision++
+
         setStatus("Создан новый NPC. Заполни свойства и нажми «Сохранить».")
     }
 
     fun saveNpc() {
         try {
             val issues = definition.validationIssues()
+
             if (issues.isNotEmpty()) {
                 setStatus(issues.joinToString(" "), true)
                 return
             }
 
             val file = store.save(definition)
+
             reloadList(definition.id)
+
             setStatus("NPC сохранён: ${file.name}")
         } catch (error: Exception) {
             setStatus("Ошибка сохранения: ${error.message}", true)
@@ -144,29 +163,62 @@ fun NpcsPane(projectRoot: File) {
 
                 fileFilter = when (type) {
                     NpcStore.AssetType.MODEL ->
-                        FileNameExtensionFilter("GeckoLib model (*.geo.json, *.json)", "json")
+                        FileNameExtensionFilter(
+                            "GeckoLib model (*.geo.json, *.json)",
+                            "json"
+                        )
+
                     NpcStore.AssetType.ANIMATION ->
-                        FileNameExtensionFilter("GeckoLib animation (*.animation.json, *.json)", "json")
+                        FileNameExtensionFilter(
+                            "GeckoLib animation (*.animation.json, *.json)",
+                            "json"
+                        )
+
                     NpcStore.AssetType.TEXTURE ->
-                        FileNameExtensionFilter("PNG texture (*.png)", "png")
+                        FileNameExtensionFilter(
+                            "PNG texture (*.png)",
+                            "png"
+                        )
                 }
             }
 
-            if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+            if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) {
+                return
+            }
 
             val source = chooser.selectedFile
-            val result = store.importAsset(definition.id, source, type)
+            val result = store.importAsset(
+                definition.id,
+                source,
+                type
+            )
 
             definition = when (type) {
-                NpcStore.AssetType.MODEL -> definition.copy(model = result.reference)
-                NpcStore.AssetType.ANIMATION -> definition.copy(animation = result.reference)
-                NpcStore.AssetType.TEXTURE -> definition.copy(texture = result.reference)
+                NpcStore.AssetType.MODEL ->
+                    definition.copy(model = result.reference)
+
+                NpcStore.AssetType.ANIMATION ->
+                    definition.copy(animation = result.reference)
+
+                NpcStore.AssetType.TEXTURE ->
+                    definition.copy(texture = result.reference)
             }
 
             assets = store.assetFiles(definition.id)
 
-            val replacement = if (result.replacedExisting) " (ресурс заменён)" else ""
-            setStatus("Импортировано: ${result.file.name}$replacement. Сохрани NPC.")
+            if (type == NpcStore.AssetType.MODEL) {
+                previewRevision++
+            }
+
+            val replacement = if (result.replacedExisting) {
+                " (ресурс заменён)"
+            } else {
+                ""
+            }
+
+            setStatus(
+                "Импортировано: ${result.file.name}$replacement. Сохрани NPC."
+            )
         } catch (error: Exception) {
             setStatus("Ошибка импорта: ${error.message}", true)
         }
@@ -177,10 +229,16 @@ fun NpcsPane(projectRoot: File) {
             val chooser = JFileChooser().apply {
                 dialogTitle = "Импорт проекта Blockbench"
                 isAcceptAllFileFilterUsed = false
-                fileFilter = FileNameExtensionFilter("Blockbench project (*.bbmodel)", "bbmodel")
+
+                fileFilter = FileNameExtensionFilter(
+                    "Blockbench project (*.bbmodel)",
+                    "bbmodel"
+                )
             }
 
-            if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+            if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) {
+                return
+            }
 
             val file = store.importBlockbenchProject(
                 definition.id,
@@ -188,6 +246,7 @@ fun NpcsPane(projectRoot: File) {
             )
 
             assets = store.assetFiles(definition.id)
+
             setStatus("Исходный проект сохранён: ${file.name}")
         } catch (error: Exception) {
             setStatus("Ошибка импорта Blockbench: ${error.message}", true)
@@ -197,20 +256,28 @@ fun NpcsPane(projectRoot: File) {
     fun openBlockbenchProject() {
         try {
             val file = store.blockbenchProject(definition.id)
+
             if (file == null) {
                 setStatus("Сначала импортируй проект .bbmodel.", true)
                 return
             }
 
             if (!Desktop.isDesktopSupported()) {
-                setStatus("Открытие файлов через рабочий стол не поддерживается.", true)
+                setStatus(
+                    "Открытие файлов через рабочий стол не поддерживается.",
+                    true
+                )
                 return
             }
 
             Desktop.getDesktop().open(file)
+
             setStatus("Открываем проект Blockbench.")
         } catch (error: Exception) {
-            setStatus("Не удалось открыть Blockbench: ${error.message}", true)
+            setStatus(
+                "Не удалось открыть Blockbench: ${error.message}",
+                true
+            )
         }
     }
 
@@ -227,6 +294,7 @@ fun NpcsPane(projectRoot: File) {
         } catch (error: Exception) {
             setStatus("Ошибка удаления: ${error.message}", true)
         }
+
         showDeleteDialog = false
     }
 
@@ -237,6 +305,13 @@ fun NpcsPane(projectRoot: File) {
             listOf(it.message ?: "Не удалось проверить ресурсы.")
         }
     }
+
+    val previewState = rememberNpcModelPreviewState(
+        npcId = definition.id,
+        modelReference = definition.model,
+        modelFiles = assets?.models.orEmpty(),
+        reloadToken = previewRevision
+    )
 
     Row(
         modifier = Modifier
@@ -250,8 +325,15 @@ fun NpcsPane(projectRoot: File) {
             modifier = Modifier
                 .width(230.dp)
                 .fillMaxHeight()
-                .background(StudioColors.Surface, RoundedCornerShape(10.dp))
-                .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
+                .background(
+                    StudioColors.Surface,
+                    RoundedCornerShape(10.dp)
+                )
+                .border(
+                    1.dp,
+                    StudioColors.Border,
+                    RoundedCornerShape(10.dp)
+                )
                 .padding(10.dp)
         ) {
             Row(
@@ -263,7 +345,9 @@ fun NpcsPane(projectRoot: File) {
                     color = StudioColors.Text,
                     style = MaterialTheme.typography.titleMedium
                 )
+
                 Spacer(Modifier.weight(1f))
+
                 TextButton(onClick = ::createNpc) {
                     Text("+ Создать")
                 }
@@ -294,17 +378,31 @@ fun NpcsPane(projectRoot: File) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(
-                                    if (selected) StudioColors.AccentSoft else Color.Transparent,
+                                    if (selected) {
+                                        StudioColors.AccentSoft
+                                    } else {
+                                        Color.Transparent
+                                    },
                                     RoundedCornerShape(7.dp)
                                 )
-                                .clickable { chooseNpc(npc.id) }
-                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                .clickable {
+                                    chooseNpc(npc.id)
+                                }
+                                .padding(
+                                    horizontal = 10.dp,
+                                    vertical = 9.dp
+                                )
                         ) {
                             Text(
                                 npc.displayName,
-                                color = if (selected) StudioColors.AccentHover else StudioColors.Text,
+                                color = if (selected) {
+                                    StudioColors.AccentHover
+                                } else {
+                                    StudioColors.Text
+                                },
                                 style = MaterialTheme.typography.labelLarge
                             )
+
                             Text(
                                 npc.id,
                                 color = StudioColors.TextMuted,
@@ -325,22 +423,33 @@ fun NpcsPane(projectRoot: File) {
             }
         }
 
-        // CENTER: MODEL AND ASSETS
+        // CENTER: MODEL VIEWPORT AND ASSETS
         Column(
             modifier = Modifier
                 .weight(1.25f)
                 .fillMaxHeight()
-                .background(StudioColors.Surface, RoundedCornerShape(10.dp))
-                .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
+                .background(
+                    StudioColors.Surface,
+                    RoundedCornerShape(10.dp)
+                )
+                .border(
+                    1.dp,
+                    StudioColors.Border,
+                    RoundedCornerShape(10.dp)
+                )
                 .padding(14.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     "Рабочая область NPC",
                     color = StudioColors.Text,
                     style = MaterialTheme.typography.titleMedium
                 )
+
                 Spacer(Modifier.weight(1f))
+
                 Text(
                     if (isNew) "НОВЫЙ NPC" else "РЕДАКТИРОВАНИЕ",
                     color = StudioColors.Accent,
@@ -350,45 +459,97 @@ fun NpcsPane(projectRoot: File) {
 
             Spacer(Modifier.height(12.dp))
 
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .background(StudioColors.Background, RoundedCornerShape(8.dp))
-                    .border(1.dp, StudioColors.BorderSoft, RoundedCornerShape(8.dp))
-                    .padding(18.dp),
-                contentAlignment = Alignment.Center
+                    .background(
+                        StudioColors.Background,
+                        RoundedCornerShape(8.dp)
+                    )
+                    .border(
+                        1.dp,
+                        StudioColors.BorderSoft,
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
                 ) {
-                    Text(
-                        "3D",
-                        color = StudioColors.Accent,
-                        style = MaterialTheme.typography.displayLarge
+                    NpcModelViewport(
+                        geometry = previewState.geometry,
+                        modifier = Modifier.fillMaxSize()
                     )
-                    Text(
-                        "Предпросмотр модели",
-                        color = StudioColors.Text,
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        "3D-рендерер будет подключён отдельным этапом.",
-                        color = StudioColors.TextMuted,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text(
-                        definition.model,
-                        color = StudioColors.AccentHover,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    OutlinedButton(onClick = ::importBlockbench) {
+
+                    val previewMessage = when {
+                        previewState.loading ->
+                            "Загрузка геометрии модели..."
+
+                        previewState.message != null ->
+                            previewState.message
+
+                        else -> null
+                    }
+
+                    if (previewMessage != null) {
+                        Text(
+                            text = previewMessage,
+                            color = if (previewState.isError) {
+                                StudioColors.Warning
+                            } else {
+                                StudioColors.TextMuted
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .background(
+                                    StudioColors.Surface.copy(alpha = 0.96f),
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .padding(
+                                    horizontal = 10.dp,
+                                    vertical = 7.dp
+                                )
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = ::importBlockbench,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Text("Импортировать .bbmodel")
                     }
-                    OutlinedButton(onClick = ::openBlockbenchProject) {
+
+                    OutlinedButton(
+                        onClick = ::openBlockbenchProject,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Text("Открыть в Blockbench")
                     }
+                }
+
+                previewState.geometry?.let { geometry ->
+                    Text(
+                        text = buildString {
+                            append("Геометрия: ")
+                            append(geometry.description.identifier)
+                            append("  ·  Костей: ")
+                            append(geometry.bones.size)
+                            append("  ·  Кубов: ")
+                            append(geometry.cubeCount)
+                        },
+                        color = StudioColors.TextMuted,
+                        style = MaterialTheme.typography.labelSmall
+                    )
                 }
             }
 
@@ -405,22 +566,32 @@ fun NpcsPane(projectRoot: File) {
             AssetRow(
                 title = "Модели",
                 files = assets?.models.orEmpty(),
-                onImport = { importAsset(NpcStore.AssetType.MODEL) }
+                onImport = {
+                    importAsset(NpcStore.AssetType.MODEL)
+                }
             )
+
             AssetRow(
                 title = "Анимации",
                 files = assets?.animations.orEmpty(),
-                onImport = { importAsset(NpcStore.AssetType.ANIMATION) }
+                onImport = {
+                    importAsset(NpcStore.AssetType.ANIMATION)
+                }
             )
+
             AssetRow(
                 title = "Текстуры",
                 files = assets?.textures.orEmpty(),
-                onImport = { importAsset(NpcStore.AssetType.TEXTURE) }
+                onImport = {
+                    importAsset(NpcStore.AssetType.TEXTURE)
+                }
             )
 
             if (assets?.blockbenchProjects.orEmpty().isNotEmpty()) {
                 Text(
-                    "Исходники: ${assets?.blockbenchProjects?.joinToString { it.name }}",
+                    "Исходники: ${
+                        assets?.blockbenchProjects?.joinToString { it.name }
+                    }",
                     color = StudioColors.TextMuted,
                     style = MaterialTheme.typography.labelSmall
                 )
@@ -432,8 +603,15 @@ fun NpcsPane(projectRoot: File) {
             modifier = Modifier
                 .width(330.dp)
                 .fillMaxHeight()
-                .background(StudioColors.Surface, RoundedCornerShape(10.dp))
-                .border(1.dp, StudioColors.Border, RoundedCornerShape(10.dp))
+                .background(
+                    StudioColors.Surface,
+                    RoundedCornerShape(10.dp)
+                )
+                .border(
+                    1.dp,
+                    StudioColors.Border,
+                    RoundedCornerShape(10.dp)
+                )
                 .padding(12.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -444,39 +622,74 @@ fun NpcsPane(projectRoot: File) {
                 style = MaterialTheme.typography.titleMedium
             )
 
-            EditorField("ID", definition.id, enabled = isNew) {
-                definition = definition.copy(id = it.lowercase().replace(" ", "_"))
+            EditorField(
+                "ID",
+                definition.id,
+                enabled = isNew
+            ) {
+                definition = definition.copy(
+                    id = it.lowercase().replace(" ", "_")
+                )
             }
 
-            EditorField("Имя NPC", definition.displayName) {
+            EditorField(
+                "Имя NPC",
+                definition.displayName
+            ) {
                 definition = definition.copy(displayName = it)
             }
 
-            Text("Модель", color = StudioColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+            Text(
+                "Модель",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
             OutlinedTextField(
                 value = definition.model,
-                onValueChange = { definition = definition.copy(model = it) },
+                onValueChange = {
+                    definition = definition.copy(model = it)
+                },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
 
-            Text("Текстура", color = StudioColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+            Text(
+                "Текстура",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
             OutlinedTextField(
                 value = definition.texture,
-                onValueChange = { definition = definition.copy(texture = it) },
+                onValueChange = {
+                    definition = definition.copy(texture = it)
+                },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
 
-            Text("Анимация", color = StudioColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+            Text(
+                "Анимация",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
             OutlinedTextField(
                 value = definition.animation,
-                onValueChange = { definition = definition.copy(animation = it) },
+                onValueChange = {
+                    definition = definition.copy(animation = it)
+                },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
             )
 
-            Text("Модель-пресет", color = StudioColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+            Text(
+                "Модель-пресет",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
             NpcModelPreset.entries.forEach { preset ->
                 Row(
                     modifier = Modifier
@@ -501,6 +714,7 @@ fun NpcsPane(projectRoot: File) {
                             )
                         }
                     )
+
                     Text(
                         preset.label,
                         color = StudioColors.Text,
@@ -511,9 +725,18 @@ fun NpcsPane(projectRoot: File) {
 
             HorizontalDivider(color = StudioColors.Border)
 
-            Text("Поведение", color = StudioColors.Text, style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Поведение",
+                color = StudioColors.Text,
+                style = MaterialTheme.typography.titleSmall
+            )
 
-            Text("Режим", color = StudioColors.TextMuted, style = MaterialTheme.typography.labelSmall)
+            Text(
+                "Режим",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
             NpcMode.entries.forEach { mode ->
                 Row(
                     modifier = Modifier
@@ -529,26 +752,49 @@ fun NpcsPane(projectRoot: File) {
                             definition = definition.copy(defaultMode = mode.id)
                         }
                     )
-                    Text(mode.label, color = StudioColors.Text, style = MaterialTheme.typography.bodySmall)
+
+                    Text(
+                        mode.label,
+                        color = StudioColors.Text,
+                        style = MaterialTheme.typography.bodySmall
+                    )
                 }
             }
 
-            EditorField("Анимация по умолчанию", definition.defaultAnim) {
+            EditorField(
+                "Анимация по умолчанию",
+                definition.defaultAnim
+            ) {
                 definition = definition.copy(defaultAnim = it)
             }
-            EditorField("Клавиша взаимодействия", definition.interactKey) {
+
+            EditorField(
+                "Клавиша взаимодействия",
+                definition.interactKey
+            ) {
                 definition = definition.copy(interactKey = it)
             }
-            EditorField("Сценарий взаимодействия", definition.onInteractScript) {
+
+            EditorField(
+                "Сценарий взаимодействия",
+                definition.onInteractScript
+            ) {
                 definition = definition.copy(onInteractScript = it)
             }
 
-            EditorField("Здоровье", definition.maxHealth.toString()) {
+            EditorField(
+                "Здоровье",
+                definition.maxHealth.toString()
+            ) {
                 it.toFloatOrNull()?.let { value ->
                     definition = definition.copy(maxHealth = value)
                 }
             }
-            EditorField("Скорость", definition.speed.toString()) {
+
+            EditorField(
+                "Скорость",
+                definition.speed.toString()
+            ) {
                 it.toFloatOrNull()?.let { value ->
                     definition = definition.copy(speed = value)
                 }
@@ -556,34 +802,66 @@ fun NpcsPane(projectRoot: File) {
 
             HorizontalDivider(color = StudioColors.Border)
 
-            Text("Физика и отображение", color = StudioColors.Text, style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Физика и отображение",
+                color = StudioColors.Text,
+                style = MaterialTheme.typography.titleSmall
+            )
 
-            NpcToggle("Неуязвимость", definition.invulnerable) {
+            NpcToggle(
+                "Неуязвимость",
+                definition.invulnerable
+            ) {
                 definition = definition.copy(invulnerable = it)
             }
-            NpcToggle("Смотрит на игрока", definition.lookAtPlayer) {
+
+            NpcToggle(
+                "Смотрит на игрока",
+                definition.lookAtPlayer
+            ) {
                 definition = definition.copy(lookAtPlayer = it)
             }
-            NpcToggle("Гравитация", definition.gravity) {
+
+            NpcToggle(
+                "Гравитация",
+                definition.gravity
+            ) {
                 definition = definition.copy(gravity = it)
             }
-            NpcToggle("Столкновения", definition.collide) {
+
+            NpcToggle(
+                "Столкновения",
+                definition.collide
+            ) {
                 definition = definition.copy(collide = it)
             }
-            NpcToggle("Отображать имя", definition.nametag) {
+
+            NpcToggle(
+                "Отображать имя",
+                definition.nametag
+            ) {
                 definition = definition.copy(nametag = it)
             }
-            NpcToggle("Без звуков", definition.silent) {
+
+            NpcToggle(
+                "Без звуков",
+                definition.silent
+            ) {
                 definition = definition.copy(silent = it)
             }
 
             HorizontalDivider(color = StudioColors.Border)
 
             if (assetIssues.isNotEmpty()) {
-                Text("Проблемы ресурсов", color = StudioColors.Warning, style = MaterialTheme.typography.titleSmall)
-                assetIssues.forEach {
+                Text(
+                    "Проблемы ресурсов",
+                    color = StudioColors.Warning,
+                    style = MaterialTheme.typography.titleSmall
+                )
+
+                assetIssues.forEach { issue ->
                     Text(
-                        "• $it",
+                        "• $issue",
                         color = StudioColors.Warning,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -596,15 +874,20 @@ fun NpcsPane(projectRoot: File) {
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Button(
                     onClick = ::saveNpc,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Сохранить")
                 }
+
                 OutlinedButton(
-                    onClick = { showDeleteDialog = true }
+                    onClick = {
+                        showDeleteDialog = true
+                    }
                 ) {
                     Text(if (isNew) "Отмена" else "Удалить")
                 }
@@ -616,7 +899,10 @@ fun NpcsPane(projectRoot: File) {
         modifier = Modifier
             .fillMaxWidth()
             .background(StudioColors.Panel)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(
+                horizontal = 14.dp,
+                vertical = 6.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -628,9 +914,17 @@ fun NpcsPane(projectRoot: File) {
 
     if (showDeleteDialog) {
         AlertDialog(
-            onDismissRequest = { showDeleteDialog = false },
+            onDismissRequest = {
+                showDeleteDialog = false
+            },
             title = {
-                Text(if (isNew) "Отменить создание NPC?" else "Удалить NPC?")
+                Text(
+                    if (isNew) {
+                        "Отменить создание NPC?"
+                    } else {
+                        "Удалить NPC?"
+                    }
+                )
             },
             text = {
                 Text(
@@ -647,12 +941,139 @@ fun NpcsPane(projectRoot: File) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteDialog = false }) {
+                TextButton(
+                    onClick = {
+                        showDeleteDialog = false
+                    }
+                ) {
                     Text("Назад")
                 }
             }
         )
     }
+}
+
+private data class NpcModelPreviewState(
+    val geometry: GeckoGeometryLoader.Geometry? = null,
+    val loading: Boolean = false,
+    val message: String? = null,
+    val isError: Boolean = false
+)
+
+@Composable
+private fun rememberNpcModelPreviewState(
+    npcId: String,
+    modelReference: String,
+    modelFiles: List<File>,
+    reloadToken: Int
+): NpcModelPreviewState {
+    val normalizedReference = modelReference.trim()
+
+    val isCustomReference = normalizedReference.startsWith(
+        "customs:",
+        ignoreCase = true
+    )
+
+    val rawAssetName = if (isCustomReference) {
+        normalizedReference
+            .substringAfter(':')
+            .substringAfterLast('/')
+            .trim()
+    } else {
+        null
+    }
+
+    val assetName = rawAssetName?.takeIf {
+        Regex("^[a-zA-Z0-9_-]{1,64}$").matches(it)
+    }
+
+    val modelFile = remember(
+        npcId,
+        normalizedReference,
+        modelFiles,
+        reloadToken
+    ) {
+        assetName?.let { name ->
+            modelFiles.firstOrNull { file ->
+                file.name.equals("$name.geo.json", ignoreCase = true) ||
+                        file.name.equals("$name.json", ignoreCase = true)
+            }
+        }
+    }
+
+    val initialState = when {
+        !isCustomReference -> {
+            NpcModelPreviewState(
+                message = "Для предпросмотра импортируй пользовательскую модель GeckoLib (.geo.json). Встроенные пресеты пока не загружаются в Studio."
+            )
+        }
+
+        assetName == null -> {
+            NpcModelPreviewState(
+                message = "Некорректная ссылка на пользовательскую модель.",
+                isError = true
+            )
+        }
+
+        modelFile == null -> {
+            NpcModelPreviewState(
+                message = "Файл модели '$assetName' не найден в ресурсах этого NPC.",
+                isError = true
+            )
+        }
+
+        else -> {
+            NpcModelPreviewState(loading = true)
+        }
+    }
+
+    return produceState(
+        initialState,
+        npcId,
+        normalizedReference,
+        modelFile,
+        modelFile?.lastModified() ?: 0L,
+        modelFile?.length() ?: 0L,
+        reloadToken
+    ) {
+        if (modelFile == null) {
+            value = initialState
+            return@produceState
+        }
+
+        value = NpcModelPreviewState(loading = true)
+
+        try {
+            val geometry = withContext(Dispatchers.IO) {
+                GeckoGeometryLoader.load(modelFile)
+                    .geometries
+                    .firstOrNull()
+                    ?: throw IllegalArgumentException(
+                        "Файл модели не содержит геометрий."
+                    )
+            }
+
+            value = if (geometry.cubeCount == 0) {
+                NpcModelPreviewState(
+                    geometry = geometry,
+                    message = "Геометрия загружена, но не содержит кубов.",
+                    isError = true
+                )
+            } else {
+                NpcModelPreviewState(
+                    geometry = geometry
+                )
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            value = NpcModelPreviewState(
+                message = error.message
+                    ?: "Не удалось загрузить геометрию модели.",
+                isError = true
+            )
+        }
+    }.value
 }
 
 @Composable
@@ -664,20 +1085,37 @@ private fun AssetRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(StudioColors.SurfaceAlt, RoundedCornerShape(6.dp))
-            .padding(horizontal = 9.dp, vertical = 6.dp),
+            .background(
+                StudioColors.SurfaceAlt,
+                RoundedCornerShape(6.dp)
+            )
+            .padding(
+                horizontal = 9.dp,
+                vertical = 6.dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, color = StudioColors.Text, style = MaterialTheme.typography.labelMedium)
+        Column(
+            modifier = Modifier.weight(1f)
+        ) {
             Text(
-                if (files.isEmpty()) "Нет импортированных файлов"
-                else files.joinToString { it.name },
+                title,
+                color = StudioColors.Text,
+                style = MaterialTheme.typography.labelMedium
+            )
+
+            Text(
+                if (files.isEmpty()) {
+                    "Нет импортированных файлов"
+                } else {
+                    files.joinToString { it.name }
+                },
                 color = StudioColors.TextMuted,
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 2
             )
         }
+
         TextButton(onClick = onImport) {
             Text("Импорт")
         }
@@ -691,12 +1129,15 @@ private fun EditorField(
     enabled: Boolean = true,
     onValueChange: (String) -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
         Text(
             label,
             color = StudioColors.TextMuted,
             style = MaterialTheme.typography.labelSmall
         )
+
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
@@ -723,6 +1164,7 @@ private fun NpcToggle(
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.weight(1f)
         )
+
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange
