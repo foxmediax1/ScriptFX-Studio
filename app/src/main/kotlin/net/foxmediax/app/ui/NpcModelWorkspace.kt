@@ -59,7 +59,9 @@ fun NpcModelWorkspace(
         )
     }
 
-    fun restoreBoneTransform(boneName: String) {
+    fun restoreBoneTransform(
+        boneName: String
+    ) {
         val current = editableGeometry ?: return
         val original = geometry ?: return
 
@@ -108,6 +110,50 @@ fun NpcModelWorkspace(
         )
     }
 
+    /**
+     * Обработчик манипуляторов.
+     *
+     * Меняет только Origin и Rotation выбранного куба.
+     * Size, Pivot, Inflate и UV остаются нетронутыми.
+     */
+    fun updateCubeTransform(
+        boneName: String,
+        cubeIndex: Int,
+        origin: GeckoGeometryLoader.Vec3,
+        rotation: GeckoGeometryLoader.Vec3
+    ) {
+        val current = editableGeometry ?: return
+
+        val bone = current.bones.firstOrNull {
+            it.name == boneName
+        } ?: return
+
+        val cube = bone.cubes.getOrNull(cubeIndex)
+            ?: return
+
+        val deltaX = origin.x - cube.origin.x
+        val deltaY = origin.y - cube.origin.y
+        val deltaZ = origin.z - cube.origin.z
+
+        val updatedPivot = cube.pivot?.let { pivot ->
+            GeckoGeometryLoader.Vec3(
+                x = pivot.x + deltaX,
+                y = pivot.y + deltaY,
+                z = pivot.z + deltaZ
+            )
+        }
+
+        updateCube(
+            boneName = boneName,
+            cubeIndex = cubeIndex,
+            origin = origin,
+            size = cube.size,
+            pivot = updatedPivot,
+            rotation = rotation,
+            inflate = cube.inflate
+        )
+    }
+
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -126,7 +172,8 @@ fun NpcModelWorkspace(
             },
             onCubeSelected = { cubeIndex ->
                 selectedCubeIndex = cubeIndex
-            }
+            },
+            onCubeTransformChanged = ::updateCubeTransform
         )
 
         NpcBoneInspector(
