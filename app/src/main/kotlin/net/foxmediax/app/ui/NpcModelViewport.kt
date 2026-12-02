@@ -54,9 +54,6 @@ import kotlin.math.sqrt
 
 private const val MAX_TEXTURE_FILE_BYTES = 64L * 1024L * 1024L
 
-/**
- * Ищет локальную PNG-текстуру по ссылке customs:<имя>.
- */
 fun resolveNpcTextureFile(
     textureReference: String,
     textureFiles: List<File>
@@ -87,16 +84,6 @@ private data class TexturePreviewState(
     val isError: Boolean = false
 )
 
-/**
- * Асинхронно загружает PNG-текстуру.
- *
- * До декодирования проверяет:
- * - существование файла;
- * - размер файла;
- * - сигнатуру PNG;
- * - размеры изображения;
- * - максимальное количество пикселей.
- */
 @Composable
 private fun rememberTexturePreviewState(
     textureFile: File?
@@ -233,6 +220,7 @@ private data class GizmoDragState(
     val axis: Axis,
     val boneName: String,
     val cubeIndex: Int,
+    val cubeIndices: Set<Int>,
     val startOrigin: GeckoGeometryLoader.Vec3,
     val startRotation: GeckoGeometryLoader.Vec3,
     val axisScreenVector: NpcViewportGizmo.Vector2?,
@@ -241,10 +229,6 @@ private data class GizmoDragState(
     var totalDragY: Float = 0f
 )
 
-/**
- * Индексы вершин соответствуют порядку,
- * используемому GeckoGeometryTransform.
- */
 private val FACE_SPECS = listOf(
     FaceSpec(
         GeckoUvMapper.Face.NORTH,
@@ -279,6 +263,9 @@ fun NpcModelViewport(
     modifier: Modifier = Modifier,
     selectedBoneName: String? = null,
     selectedCubeIndex: Int? = null,
+    selectedCubeIndices: Set<Int> = selectedCubeIndex
+        ?.let { setOf(it) }
+        ?: emptySet(),
     onBoneSelected: (String?) -> Unit = {},
     onCubeSelected: (Int?) -> Unit = {},
     onCubeTransformChanged: (
@@ -353,8 +340,6 @@ fun NpcModelViewport(
         }
     }
 
-    // Актуальные значения для pointerInput без пересоздания
-    // обработчиков при каждом движении мыши.
     val latestYaw = rememberUpdatedState(yaw)
     val latestPitch = rememberUpdatedState(pitch)
     val latestZoom = rememberUpdatedState(zoom)
@@ -366,6 +351,8 @@ fun NpcModelViewport(
 
     val latestSelectedBoneName = rememberUpdatedState(selectedBoneName)
     val latestSelectedCubeIndex = rememberUpdatedState(selectedCubeIndex)
+    val latestSelectedCubeIndices = rememberUpdatedState(selectedCubeIndices)
+
     val latestGizmoMode = rememberUpdatedState(gizmoMode)
     val latestViewportSize = rememberUpdatedState(viewportSize)
 
@@ -469,10 +456,20 @@ fun NpcModelViewport(
                                     viewport.width > 0 &&
                                     viewport.height > 0
                                 ) {
+                                    val groupIndices = latestSelectedCubeIndices.value
+                                        .filter { index ->
+                                            currentCubes.any {
+                                                it.boneName == boneName &&
+                                                        it.cubeIndex == index
+                                            }
+                                        }
+                                        .toSet() + selectedCube.cubeIndex
+
                                     val projection = buildCubeGizmoProjection(
                                         cubes = currentCubes,
                                         selectedBoneName = boneName,
                                         selectedCubeIndex = cubeIndex,
+                                        selectedCubeIndices = groupIndices,
                                         viewportWidth = viewport.width.toFloat(),
                                         viewportHeight = viewport.height.toFloat(),
                                         yaw = latestYaw.value,
@@ -508,6 +505,7 @@ fun NpcModelViewport(
                                                 axis = axis,
                                                 boneName = selectedCube.boneName,
                                                 cubeIndex = selectedCube.cubeIndex,
+                                                cubeIndices = groupIndices,
                                                 startOrigin = selectedCube.sourceCube.origin,
                                                 startRotation = selectedCube.sourceCube.rotation
                                                     ?: GeckoGeometryLoader.Vec3.ZERO,
@@ -535,8 +533,6 @@ fun NpcModelViewport(
                                 val drag = activeGizmoDrag
 
                                 if (drag == null) {
-                                    // Перетаскивание вне манипулятора
-                                    // вращает камеру.
                                     yaw += dragAmount.x * 0.65f
 
                                     pitch = (
@@ -589,6 +585,7 @@ fun NpcModelViewport(
                                             cubes = latestCubes.value,
                                             selectedBoneName = drag.boneName,
                                             selectedCubeIndex = drag.cubeIndex,
+                                            selectedCubeIndices = drag.cubeIndices,
                                             viewportWidth = viewport.width.toFloat(),
                                             viewportHeight = viewport.height.toFloat(),
                                             yaw = latestYaw.value,
@@ -668,6 +665,7 @@ fun NpcModelViewport(
                     zoom = zoom,
                     selectedBoneName = selectedBoneName,
                     selectedCubeIndex = selectedCubeIndex,
+                    selectedCubeIndices = selectedCubeIndices,
                     gizmoMode = gizmoMode
                 )
             }
@@ -775,10 +773,6 @@ fun NpcModelViewport(
     }
 }
 
-/**
- * Создаёт проекцию модели, определяет видимые грани,
- * строит треугольники и передаёт их в рендерер.
- */
 private fun DrawScope.drawModelViewport(
     cubes: List<RenderCube>,
     texture: ImageBitmap?,
@@ -789,6 +783,7 @@ private fun DrawScope.drawModelViewport(
     zoom: Float,
     selectedBoneName: String?,
     selectedCubeIndex: Int?,
+    selectedCubeIndices: Set<Int>,
     gizmoMode: Mode
 ) {
     val width = size.width
@@ -830,7 +825,6 @@ private fun DrawScope.drawModelViewport(
 
     val fitScale = min(width, height) * 0.62f / extent
     val scale = fitScale * zoom
-
     val cameraDistance = extent * 4.5f
 
     val yawRadians = Math.toRadians(
@@ -981,7 +975,6 @@ private fun DrawScope.drawModelViewport(
         }
     }
 
-    // Дальние треугольники рисуются первыми.
     triangles
         .sortedBy { it.depth }
         .forEach { triangle ->
@@ -990,13 +983,18 @@ private fun DrawScope.drawModelViewport(
 
             val isCubeSelected =
                 isBoneSelected &&
+                        triangle.cubeIndex in selectedCubeIndices
+
+            val isActiveCube =
+                isCubeSelected &&
                         triangle.cubeIndex == selectedCubeIndex
 
             drawRenderTriangle(
                 triangle = triangle,
                 texture = texture,
                 isBoneSelected = isBoneSelected,
-                isCubeSelected = isCubeSelected
+                isCubeSelected = isCubeSelected,
+                isActiveCube = isActiveCube
             )
         }
 
@@ -1004,6 +1002,7 @@ private fun DrawScope.drawModelViewport(
         cubes = cubes,
         selectedBoneName = selectedBoneName,
         selectedCubeIndex = selectedCubeIndex,
+        selectedCubeIndices = selectedCubeIndices,
         viewportWidth = width,
         viewportHeight = height,
         yaw = yaw,
@@ -1060,12 +1059,17 @@ private fun projectVertex(
 }
 
 /**
- * Строит положение манипулятора и экранные направления осей.
+ * Строит манипулятор в общем центре выбранной группы.
+ *
+ * Направления осей берутся от активного куба.
+ * Поскольку группа ограничена одной костью, системы
+ * локальных координат у всех кубов совпадают.
  */
 private fun buildCubeGizmoProjection(
     cubes: List<RenderCube>,
     selectedBoneName: String?,
     selectedCubeIndex: Int?,
+    selectedCubeIndices: Set<Int>,
     viewportWidth: Float,
     viewportHeight: Float,
     yaw: Float,
@@ -1081,10 +1085,23 @@ private fun buildCubeGizmoProjection(
         return null
     }
 
-    val cube = cubes.firstOrNull {
+    val activeCube = cubes.firstOrNull {
         it.boneName == selectedBoneName &&
                 it.cubeIndex == selectedCubeIndex
     } ?: return null
+
+    val selectedCubes = cubes.filter {
+        it.boneName == selectedBoneName &&
+                it.cubeIndex in selectedCubeIndices
+    }.ifEmpty {
+        listOf(activeCube)
+    }
+
+    val groupCenter = GeckoGeometryLoader.Vec3(
+        x = selectedCubes.map { it.pivot.x }.average().toFloat(),
+        y = selectedCubes.map { it.pivot.y }.average().toFloat(),
+        z = selectedCubes.map { it.pivot.z }.average().toFloat()
+    )
 
     val allVertices = cubes.flatMap {
         it.vertices
@@ -1146,7 +1163,7 @@ private fun buildCubeGizmoProjection(
         )
     }
 
-    val projectedPivot = project(cube.pivot)
+    val projectedPivot = project(groupCenter)
 
     val center = Offset(
         projectedPivot.x,
@@ -1158,9 +1175,9 @@ private fun buildCubeGizmoProjection(
     ): NpcViewportGizmo.Vector2 {
         val endpoint = project(
             GeckoGeometryLoader.Vec3(
-                x = cube.pivot.x + direction.x,
-                y = cube.pivot.y + direction.y,
-                z = cube.pivot.z + direction.z
+                x = groupCenter.x + direction.x,
+                y = groupCenter.y + direction.y,
+                z = groupCenter.z + direction.z
             )
         )
 
@@ -1173,16 +1190,13 @@ private fun buildCubeGizmoProjection(
     return GizmoProjection(
         center = center,
         axes = mapOf(
-            Axis.X to projectAxis(cube.axisX),
-            Axis.Y to projectAxis(cube.axisY),
-            Axis.Z to projectAxis(cube.axisZ)
+            Axis.X to projectAxis(activeCube.axisX),
+            Axis.Y to projectAxis(activeCube.axisY),
+            Axis.Z to projectAxis(activeCube.axisZ)
         )
     )
 }
 
-/**
- * Определяет конкретный куб под указателем мыши.
- */
 private fun pickCubeAtScreenPoint(
     cubes: List<RenderCube>,
     point: Offset,
@@ -1317,9 +1331,6 @@ private fun pickCubeAtScreenPoint(
     )
 }
 
-/**
- * Отрисовывает манипуляторы выбранного куба.
- */
 private fun DrawScope.drawCubeGizmo(
     projection: GizmoProjection,
     mode: Mode
@@ -1428,17 +1439,12 @@ private fun DrawScope.drawCubeGizmo(
     }
 }
 
-/**
- * Рисует треугольник текстуры либо цветную заглушку.
- *
- * Выбранная кость подсвечивается фиолетовым,
- * а выбранный куб — голубым.
- */
 private fun DrawScope.drawRenderTriangle(
     triangle: RenderTriangle,
     texture: ImageBitmap?,
     isBoneSelected: Boolean,
-    isCubeSelected: Boolean
+    isCubeSelected: Boolean,
+    isActiveCube: Boolean
 ) {
     if (triangle.points.size != 3) {
         return
@@ -1510,18 +1516,24 @@ private fun DrawScope.drawRenderTriangle(
 
         drawPath(
             path = cubeSelectionPath,
-            color = Color(0x5542D9FF)
+            color = if (isActiveCube) {
+                Color(0x5542D9FF)
+            } else {
+                Color(0x3342A5FF)
+            }
         )
     }
 
     val outlineColor = when {
-        isCubeSelected -> Color(0xFF63E6FF)
+        isActiveCube -> Color(0xFF63E6FF)
+        isCubeSelected -> Color(0xFF78A9FF)
         isBoneSelected -> Color(0xFFC7A5FF)
         else -> Color(0xFF302B45)
     }
 
     val outlineWidth = when {
-        isCubeSelected -> 2.8f
+        isActiveCube -> 2.8f
+        isCubeSelected -> 2.2f
         isBoneSelected -> 2.2f
         else -> 1f
     }
@@ -1536,10 +1548,6 @@ private fun DrawScope.drawRenderTriangle(
     }
 }
 
-/**
- * Отрисовывает текстурированный треугольник
- * с аффинным преобразованием UV-координат.
- */
 private fun DrawScope.drawTexturedTriangle(
     texture: ImageBitmap,
     source0: Offset,
@@ -1621,12 +1629,6 @@ private fun DrawScope.drawTexturedTriangle(
     }
 }
 
-/**
- * Создаёт область отсечения треугольника.
- *
- * При overlapFirstEdge расширяет только внутреннюю
- * диагональ четырёхугольника.
- */
 private fun createTriangleClipPath(
     target0: Offset,
     target1: Offset,
@@ -1699,9 +1701,6 @@ private fun createTriangleClipPath(
     }
 }
 
-/**
- * Затемняет RGB-каналы текстуры, сохраняя исходный alpha.
- */
 private fun createTextureShadeFilter(
     shade: Float
 ): ColorFilter? {
