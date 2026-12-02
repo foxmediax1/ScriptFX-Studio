@@ -121,7 +121,7 @@ class NpcViewportGeometryTest {
     @Test
     fun `selects bone inside triangle`() {
         val triangles = listOf(
-            pickTriangle("head", 0f)
+            pickTriangle("head", depth = 0f)
         )
 
         assertEquals(
@@ -137,7 +137,7 @@ class NpcViewportGeometryTest {
     @Test
     fun `returns null outside all triangles`() {
         val triangles = listOf(
-            pickTriangle("head", 0f)
+            pickTriangle("head", depth = 0f)
         )
 
         assertNull(
@@ -152,9 +152,9 @@ class NpcViewportGeometryTest {
     @Test
     fun `selects nearest bone when triangles overlap`() {
         val triangles = listOf(
-            pickTriangle("body", 5f),
-            pickTriangle("head", 15f),
-            pickTriangle("arm", 9f)
+            pickTriangle("body", depth = 5f),
+            pickTriangle("head", depth = 15f),
+            pickTriangle("arm", depth = 9f)
         )
 
         assertEquals(
@@ -170,7 +170,7 @@ class NpcViewportGeometryTest {
     @Test
     fun `selects triangle on its edge`() {
         val triangles = listOf(
-            pickTriangle("arm", 3f)
+            pickTriangle("arm", depth = 3f)
         )
 
         assertEquals(
@@ -206,13 +206,13 @@ class NpcViewportGeometryTest {
         val triangles = listOf(
             pickTriangle(
                 boneName = "body",
-                cubeIndex = 0,
-                depth = 5f
+                depth = 5f,
+                cubeIndex = 0
             ),
             pickTriangle(
                 boneName = "body",
-                cubeIndex = 1,
-                depth = 10f
+                depth = 10f,
+                cubeIndex = 1
             )
         )
 
@@ -235,9 +235,9 @@ class NpcViewportGeometryTest {
     @Test
     fun `selects nearest cube when different cubes overlap`() {
         val triangles = listOf(
-            pickTriangle("body", 0, 3f),
-            pickTriangle("body", 1, 12f),
-            pickTriangle("arm", 0, 8f)
+            pickTriangle("body", depth = 3f, cubeIndex = 0),
+            pickTriangle("body", depth = 12f, cubeIndex = 1),
+            pickTriangle("arm", depth = 8f, cubeIndex = 0)
         )
 
         val hit = NpcViewportGeometry.pickCubeAt(
@@ -255,7 +255,7 @@ class NpcViewportGeometryTest {
     fun `returns null cube hit outside all triangles`() {
         val hit = NpcViewportGeometry.pickCubeAt(
             triangles = listOf(
-                pickTriangle("body", 3, 5f)
+                pickTriangle("body", depth = 5f, cubeIndex = 3)
             ),
             x = 50f,
             y = 50f
@@ -267,7 +267,7 @@ class NpcViewportGeometryTest {
     @Test
     fun `rejects non finite picking coordinates`() {
         val triangles = listOf(
-            pickTriangle("body", 0, 5f)
+            pickTriangle("body", depth = 5f)
         )
 
         assertNull(
@@ -289,8 +289,8 @@ class NpcViewportGeometryTest {
 
     private fun pickTriangle(
         boneName: String,
-        cubeIndex: Int = 0,
-        depth: Float
+        depth: Float,
+        cubeIndex: Int = 0
     ) = NpcViewportGeometry.PickTriangle(
         boneName = boneName,
         first = vertex(0f, 0f, depth),
