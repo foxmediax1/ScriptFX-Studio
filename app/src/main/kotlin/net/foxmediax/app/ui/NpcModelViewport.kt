@@ -43,6 +43,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import net.foxmediax.app.npc.PngTextureHeader
+import net.foxmediax.app.npc.NpcViewportGeometry
+import kotlin.math.sqrt
 
 private const val MAX_TEXTURE_FILE_BYTES = 64L * 1024L * 1024L
 
@@ -186,11 +188,13 @@ private data class ProjectedVertex(
     val depth: Float
 )
 
-private data class RenderFace(
+private data class RenderTriangle(
     val points: List<ProjectedVertex>,
     val uvPoints: List<Offset>,
     val depth: Float,
-    val shade: Float
+    val shade: Float,
+    val outlineEdges: List<Pair<ProjectedVertex, ProjectedVertex>>,
+    val overlapFirstEdge: Boolean
 )
 
 private data class FaceSpec(
@@ -493,11 +497,11 @@ private fun DrawScope.drawModelViewport(
         1f
     }
 
-    val faces = mutableListOf<RenderFace>()
+    val triangles = mutableListOf<RenderTriangle>()
 
-    cubes.forEach { cube ->
+    cubes.forEach cubeLoop@ { cube ->
         if (cube.vertices.size != 8) {
-            return@forEach
+            return@cubeLoop
         }
 
         val projected = cube.vertices.map { vertex ->
@@ -515,7 +519,9 @@ private fun DrawScope.drawModelViewport(
             )
         }
 
-        val resolvedUvs = GeckoUvMapper.resolve(cube.sourceCube)
+        val resolvedUvs = GeckoUvMapper.resolve(
+            cube.sourceCube
+        )
 
         val boneTint = if (
             cube.boneName.contains("head", ignoreCase = true)
@@ -533,16 +539,25 @@ private fun DrawScope.drawModelViewport(
                 projected[it]
             }
 
+            // Отбрасываем невидимую сторону грани.
+            val facingVertices = points.map {
+                NpcViewportGeometry.ScreenVertex(
+                    x = it.x,
+                    y = it.y,
+                    depth = it.depth
+                )
+            }
+
+            if (!NpcViewportGeometry.isFrontFacing(facingVertices)) {
+                return@faceLoop
+            }
+
             val uvPoints = GeckoUvMapper.corners(faceUv).map {
                 Offset(
                     x = it.x * uvScaleX,
                     y = it.y * uvScaleY
                 )
             }
-
-            val depth = points.sumOf {
-                it.depth.toDouble()
-            }.toFloat() / points.size
 
             val baseShade = when (spec.face) {
                 GeckoUvMapper.Face.UP -> 1.12f
@@ -553,22 +568,80 @@ private fun DrawScope.drawModelViewport(
                 else -> 1f
             }
 
-            faces += RenderFace(
-                points = points,
-                uvPoints = uvPoints,
-                depth = depth,
-                shade = baseShade * boneTint
+            val shade = baseShade * boneTint
+
+            fun addTriangle(
+                triangle: NpcViewportGeometry.Triangle,
+                outlineIndices: List<Pair<Int, Int>>,
+                overlapFirstEdge: Boolean
+            ) {
+                val indices = triangle.indices()
+
+                val trianglePoints = indices.map {
+                    points[it]
+                }
+
+                val triangleUvs = indices.map {
+                    uvPoints[it]
+                }
+
+                val depth = NpcViewportGeometry.triangleDepth(
+                    facingVertices,
+                    triangle
+                )
+
+                val edges = outlineIndices.map { (start, end) ->
+                    points[start] to points[end]
+                }
+
+                triangles += RenderTriangle(
+                    points = trianglePoints,
+                    uvPoints = triangleUvs,
+                    depth = depth,
+                    shade = shade,
+                    outlineEdges = edges,
+                    overlapFirstEdge = overlapFirstEdge
+                )
+            }
+
+            val firstTriangle =
+                NpcViewportGeometry.QUAD_TRIANGLES[0]
+
+            val secondTriangle =
+                NpcViewportGeometry.QUAD_TRIANGLES[1]
+
+            // Первый треугольник: две внешние стороны.
+            addTriangle(
+                triangle = firstTriangle,
+                outlineIndices = listOf(
+                    0 to 1,
+                    1 to 2
+                ),
+                overlapFirstEdge = false
+            )
+
+            // Второй треугольник перекрывает внутреннюю
+            // диагональ на небольшую величину.
+            addTriangle(
+                triangle = secondTriangle,
+                outlineIndices = listOf(
+                    2 to 3,
+                    3 to 0
+                ),
+                overlapFirstEdge = true
             )
         }
     }
 
-    // Painter's algorithm: farther faces are drawn first.
-    faces.sortedBy { it.depth }.forEach { face ->
-        drawFace(
-            face = face,
-            texture = texture
-        )
-    }
+    // Сначала дальние треугольники, затем ближние.
+    triangles
+        .sortedBy { it.depth }
+        .forEach { triangle ->
+            drawRenderTriangle(
+                triangle = triangle,
+                texture = texture
+            )
+        }
 
     drawCenterMarker(
         x = width * 0.5f,
@@ -613,40 +686,34 @@ private fun projectVertex(
     )
 }
 
-private fun DrawScope.drawFace(
-    face: RenderFace,
+private fun DrawScope.drawRenderTriangle(
+    triangle: RenderTriangle,
     texture: ImageBitmap?
 ) {
-    if (face.points.size != 4) {
+    if (triangle.points.size != 3) {
         return
     }
 
-    val screenPoints = face.points.map {
+    val screenPoints = triangle.points.map {
         Offset(it.x, it.y)
     }
 
-    if (texture != null && face.uvPoints.size == 4) {
-        drawTexturedQuad(
+    if (texture != null && triangle.uvPoints.size == 3) {
+        drawTexturedTriangle(
             texture = texture,
-            screenPoints = screenPoints,
-            uvPoints = face.uvPoints,
-            shade = face.shade
+            source0 = triangle.uvPoints[0],
+            source1 = triangle.uvPoints[1],
+            source2 = triangle.uvPoints[2],
+            target0 = screenPoints[0],
+            target1 = screenPoints[1],
+            target2 = screenPoints[2],
+            colorFilter = createTextureShadeFilter(
+                triangle.shade
+            ),
+            overlapFirstEdge = triangle.overlapFirstEdge
         )
     } else {
-        val path = Path().apply {
-            moveTo(
-                screenPoints[0].x,
-                screenPoints[0].y
-            )
-
-            screenPoints.drop(1).forEach {
-                lineTo(it.x, it.y)
-            }
-
-            close()
-        }
-
-        val shade = face.shade.coerceIn(0.35f, 1.2f)
+        val shade = triangle.shade.coerceIn(0.35f, 1.2f)
         val base = Color(0xFF9C91C8)
 
         val fill = Color(
@@ -656,70 +723,41 @@ private fun DrawScope.drawFace(
             alpha = 0.96f
         )
 
+        val path = Path().apply {
+            moveTo(
+                screenPoints[0].x,
+                screenPoints[0].y
+            )
+
+            lineTo(
+                screenPoints[1].x,
+                screenPoints[1].y
+            )
+
+            lineTo(
+                screenPoints[2].x,
+                screenPoints[2].y
+            )
+
+            close()
+        }
+
         drawPath(
             path = path,
             color = fill
         )
     }
 
-    val outline = Path().apply {
-        moveTo(
-            screenPoints[0].x,
-            screenPoints[0].y
+    // Внутренние диагонали не рисуем.
+    // Каждый треугольник отвечает только за две внешние стороны.
+    triangle.outlineEdges.forEach { (start, end) ->
+        drawLine(
+            color = Color(0xFF302B45),
+            start = Offset(start.x, start.y),
+            end = Offset(end.x, end.y),
+            strokeWidth = 1f
         )
-
-        screenPoints.drop(1).forEach {
-            lineTo(it.x, it.y)
-        }
-
-        close()
     }
-
-    drawPath(
-        path = outline,
-        color = Color(0xFF302B45),
-        style = Stroke(width = 1f)
-    )
-}
-
-/**
- * Делит четырёхугольную грань на два треугольника.
- * Каждый треугольник получает собственное аффинное
- * преобразование из координат текстуры в экранные.
- */
-private fun DrawScope.drawTexturedQuad(
-    texture: ImageBitmap,
-    screenPoints: List<Offset>,
-    uvPoints: List<Offset>,
-    shade: Float
-) {
-    if (screenPoints.size != 4 || uvPoints.size != 4) {
-        return
-    }
-
-    val colorFilter = createTextureShadeFilter(shade)
-
-    drawTexturedTriangle(
-        texture = texture,
-        source0 = uvPoints[0],
-        source1 = uvPoints[1],
-        source2 = uvPoints[2],
-        target0 = screenPoints[0],
-        target1 = screenPoints[1],
-        target2 = screenPoints[2],
-        colorFilter = colorFilter
-    )
-
-    drawTexturedTriangle(
-        texture = texture,
-        source0 = uvPoints[0],
-        source1 = uvPoints[2],
-        source2 = uvPoints[3],
-        target0 = screenPoints[0],
-        target1 = screenPoints[2],
-        target2 = screenPoints[3],
-        colorFilter = colorFilter
-    )
 }
 
 private fun DrawScope.drawTexturedTriangle(
@@ -730,7 +768,8 @@ private fun DrawScope.drawTexturedTriangle(
     target0: Offset,
     target1: Offset,
     target2: Offset,
-    colorFilter: ColorFilter?
+    colorFilter: ColorFilter?,
+    overlapFirstEdge: Boolean
 ) {
     val sx1 = source1.x - source0.x
     val sy1 = source1.y - source0.y
@@ -773,12 +812,12 @@ private fun DrawScope.drawTexturedTriangle(
         )
     )
 
-    val triangleClip = Path().apply {
-        moveTo(target0.x, target0.y)
-        lineTo(target1.x, target1.y)
-        lineTo(target2.x, target2.y)
-        close()
-    }
+    val triangleClip = createTriangleClipPath(
+        target0 = target0,
+        target1 = target1,
+        target2 = target2,
+        overlapFirstEdge = overlapFirstEdge
+    )
 
     withTransform({
         clipPath(triangleClip)
@@ -799,6 +838,111 @@ private fun DrawScope.drawTexturedTriangle(
             colorFilter = colorFilter,
             filterQuality = FilterQuality.None
         )
+    }
+}
+
+/**
+ * Создаёт область отсечения треугольника.
+ *
+ * При overlapFirstEdge расширяет только первую сторону
+ * треугольника. В нашем случае это внутренняя диагональ
+ * четырёхугольника, а не внешняя граница грани.
+ *
+ * Благодаря этому между двумя текстурированными
+ * треугольниками не образуется тонкая пустая линия.
+ */
+private fun createTriangleClipPath(
+    target0: Offset,
+    target1: Offset,
+    target2: Offset,
+    overlapFirstEdge: Boolean
+): Path {
+    if (!overlapFirstEdge) {
+        return Path().apply {
+            moveTo(target0.x, target0.y)
+            lineTo(target1.x, target1.y)
+            lineTo(target2.x, target2.y)
+            close()
+        }
+    }
+
+    val edgeX = target1.x - target0.x
+    val edgeY = target1.y - target0.y
+
+    val edgeLength = sqrt(
+        edgeX * edgeX + edgeY * edgeY
+    )
+
+    if (edgeLength < 0.0001f) {
+        return Path().apply {
+            moveTo(target0.x, target0.y)
+            lineTo(target1.x, target1.y)
+            lineTo(target2.x, target2.y)
+            close()
+        }
+    }
+
+    // Перпендикуляр к первой стороне.
+    var normalX = -edgeY / edgeLength
+    var normalY = edgeX / edgeLength
+
+    val midpointX = (target0.x + target1.x) * 0.5f
+    val midpointY = (target0.y + target1.y) * 0.5f
+
+    val centroidX = (target0.x + target1.x + target2.x) / 3f
+    val centroidY = (target0.y + target1.y + target2.y) / 3f
+
+    // Направляем нормаль наружу от треугольника.
+    val direction = (
+            normalX * (centroidX - midpointX) +
+                    normalY * (centroidY - midpointY)
+            )
+
+    if (direction > 0f) {
+        normalX = -normalX
+        normalY = -normalY
+    }
+
+    // Перекрываем диагональ менее чем на один пиксель.
+    val overlap = 0.75f
+
+    val extended0 = Offset(
+        target0.x + normalX * overlap,
+        target0.y + normalY * overlap
+    )
+
+    val extended1 = Offset(
+        target1.x + normalX * overlap,
+        target1.y + normalY * overlap
+    )
+
+    return Path().apply {
+        moveTo(
+            extended0.x,
+            extended0.y
+        )
+
+        lineTo(
+            extended1.x,
+            extended1.y
+        )
+
+        lineTo(
+            target1.x,
+            target1.y
+        )
+
+        lineTo(
+            target2.x,
+            target2.y
+        )
+
+        lineTo(
+            target0.x,
+            target0.y
+        )
+
+        close()
     }
 }
 
