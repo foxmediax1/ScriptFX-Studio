@@ -92,7 +92,7 @@ fun NpcModelViewport(
             if (geometry == null || geometry.cubeCount == 0) {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
