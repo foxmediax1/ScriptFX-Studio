@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.npc
 
 import kotlinx.serialization.json.Json
@@ -57,8 +58,8 @@ class GeckoGeometryCubeStructureTest {
         )
 
         assertEquals(
-            3,
-            cubes[2].sourceIndex
+            listOf(0, 1, 2, null),
+            cubes.map { it.sourceIndex }
         )
     }
 
@@ -244,6 +245,10 @@ class GeckoGeometryCubeStructureTest {
             "[2.0,2.0,2.0]",
             cubes.last().jsonObject["size"].toString()
         )
+
+        assertNull(
+            cubes.last().jsonObject["marker"]
+        )
     }
 
     @Test
@@ -273,13 +278,16 @@ class GeckoGeometryCubeStructureTest {
         )
 
         assertEquals(
-            "first",
-            cubes[3].jsonObject["origin"]!!
-                .let {
-                    cubes[3].jsonObject["marker"]
-                        ?.jsonPrimitive
-                        ?.content
-                } ?: "first"
+            "[0.0,0.0,0.0]",
+            cubes[3].jsonObject["origin"].toString()
+        )
+
+        assertNull(
+            cubes[3].jsonObject["marker"]
+        )
+
+        assertNull(
+            cubes[3].jsonObject["custom_data"]
         )
     }
 
