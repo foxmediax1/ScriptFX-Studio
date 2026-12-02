@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.npc
 
 import kotlin.test.Test
@@ -22,21 +23,33 @@ class GeckoUvMapperTest {
         assertEquals(6, faces.size)
 
         assertFace(
-            faces[Face.UP],
-            uv = Vec2(6f, 5f),
-            size = Vec2(8f, 2f)
-        )
-
-        assertFace(
-            faces[Face.DOWN],
-            uv = Vec2(14f, 7f),
-            size = Vec2(8f, -2f)
+            faces[Face.EAST],
+            uv = Vec2(4f, 7f),
+            size = Vec2(2f, 12f)
         )
 
         assertFace(
             faces[Face.WEST],
-            uv = Vec2(4f, 7f),
+            uv = Vec2(14f, 7f),
             size = Vec2(2f, 12f)
+        )
+
+        assertFace(
+            faces[Face.UP],
+            uv = Vec2(14f, 7f),
+            size = Vec2(-8f, -2f)
+        )
+
+        assertFace(
+            faces[Face.DOWN],
+            uv = Vec2(22f, 5f),
+            size = Vec2(-8f, 2f)
+        )
+
+        assertFace(
+            faces[Face.SOUTH],
+            uv = Vec2(16f, 7f),
+            size = Vec2(8f, 12f)
         )
 
         assertFace(
@@ -44,17 +57,113 @@ class GeckoUvMapperTest {
             uv = Vec2(6f, 7f),
             size = Vec2(8f, 12f)
         )
+    }
+
+    @Test
+    fun `mirrors box uv and swaps east west faces`() {
+        val cube = parseCube(
+            size = "[8, 12, 2]",
+            uv = "[4, 5]",
+            cubeMirror = true
+        )
+
+        val faces = GeckoUvMapper.resolve(cube)
+
+        assertEquals(6, faces.size)
 
         assertFace(
             faces[Face.EAST],
-            uv = Vec2(14f, 7f),
-            size = Vec2(2f, 12f)
+            uv = Vec2(16f, 7f),
+            size = Vec2(-2f, 12f)
+        )
+
+        assertFace(
+            faces[Face.WEST],
+            uv = Vec2(6f, 7f),
+            size = Vec2(-2f, 12f)
+        )
+
+        assertFace(
+            faces[Face.UP],
+            uv = Vec2(6f, 7f),
+            size = Vec2(8f, -2f)
+        )
+
+        assertFace(
+            faces[Face.DOWN],
+            uv = Vec2(14f, 5f),
+            size = Vec2(8f, 2f)
         )
 
         assertFace(
             faces[Face.SOUTH],
+            uv = Vec2(24f, 7f),
+            size = Vec2(-8f, 12f)
+        )
+
+        assertFace(
+            faces[Face.NORTH],
+            uv = Vec2(14f, 7f),
+            size = Vec2(-8f, 12f)
+        )
+    }
+
+    @Test
+    fun `inherits mirror from bone when cube does not override it`() {
+        val cube = parseCube(
+            size = "[8, 12, 2]",
+            uv = "[4, 5]",
+            boneMirror = true
+        )
+
+        assertTrue(cube.mirror)
+
+        val faces = GeckoUvMapper.resolve(cube)
+
+        assertFace(
+            faces[Face.EAST],
             uv = Vec2(16f, 7f),
-            size = Vec2(8f, 12f)
+            size = Vec2(-2f, 12f)
+        )
+    }
+
+    @Test
+    fun `explicit cube false overrides bone mirror`() {
+        val cube = parseCube(
+            size = "[8, 12, 2]",
+            uv = "[4, 5]",
+            boneMirror = true,
+            cubeMirror = false
+        )
+
+        assertFalse(cube.mirror)
+
+        val faces = GeckoUvMapper.resolve(cube)
+
+        assertFace(
+            faces[Face.EAST],
+            uv = Vec2(4f, 7f),
+            size = Vec2(2f, 12f)
+        )
+    }
+
+    @Test
+    fun `explicit cube true overrides bone mirror false`() {
+        val cube = parseCube(
+            size = "[8, 12, 2]",
+            uv = "[4, 5]",
+            boneMirror = false,
+            cubeMirror = true
+        )
+
+        assertTrue(cube.mirror)
+
+        val faces = GeckoUvMapper.resolve(cube)
+
+        assertFace(
+            faces[Face.WEST],
+            uv = Vec2(6f, 7f),
+            size = Vec2(-2f, 12f)
         )
     }
 
@@ -202,8 +311,18 @@ class GeckoUvMapperTest {
 
     private fun parseCube(
         size: String,
-        uv: String
+        uv: String,
+        boneMirror: Boolean? = null,
+        cubeMirror: Boolean? = null
     ): GeckoGeometryLoader.Cube {
+        val boneMirrorProperty = boneMirror?.let {
+            "\"mirror\": $it,"
+        }.orEmpty()
+
+        val cubeMirrorProperty = cubeMirror?.let {
+            "\"mirror\": $it,"
+        }.orEmpty()
+
         val source = """
             {
               "minecraft:geometry": [
@@ -214,10 +333,12 @@ class GeckoUvMapperTest {
                   "bones": [
                     {
                       "name": "root",
+                      $boneMirrorProperty
                       "cubes": [
                         {
                           "origin": [0, 0, 0],
                           "size": $size,
+                          $cubeMirrorProperty
                           "uv": $uv
                         }
                       ]
