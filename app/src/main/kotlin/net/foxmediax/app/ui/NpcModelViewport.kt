@@ -40,10 +40,11 @@ import kotlin.math.sin
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import net.foxmediax.app.npc.PngTextureHeader
 
 private const val MAX_TEXTURE_FILE_BYTES = 64L * 1024L * 1024L
-private const val MAX_TEXTURE_DIMENSION = 8192
-private const val MAX_TEXTURE_PIXELS = 33_554_432L
 
 /**
  * Ищет локальную PNG-текстуру по ссылке customs:<имя>.
@@ -115,31 +116,44 @@ private fun rememberTexturePreviewState(
                     )
                 }
 
-                if (textureFile.length() <= 0L) {
-                    throw IOException("Файл текстуры пуст.")
+                val fileSize = textureFile.length()
+
+                if (fileSize < PngTextureHeader.HEADER_SIZE.toLong()) {
+                    throw IOException(
+                        "Файл не содержит полного PNG-заголовка."
+                    )
                 }
 
-                if (textureFile.length() > MAX_TEXTURE_FILE_BYTES) {
+                if (fileSize > MAX_TEXTURE_FILE_BYTES) {
                     throw IOException(
                         "Текстура превышает лимит 64 MB."
                     )
                 }
 
                 val bytes = textureFile.readBytes()
+
+                if (bytes.size.toLong() != fileSize) {
+                    throw IOException(
+                        "Файл текстуры изменился во время чтения."
+                    )
+                }
+
+                if (bytes.size.toLong() > MAX_TEXTURE_FILE_BYTES) {
+                    throw IOException(
+                        "Текстура превышает лимит 64 MB."
+                    )
+                }
+
+                // Проверяем сигнатуру и размеры до декодирования.
+                val dimensions = PngTextureHeader.read(bytes)
+
                 val decoded = Image.makeFromEncoded(bytes)
 
                 require(
-                    decoded.width in 1..MAX_TEXTURE_DIMENSION &&
-                            decoded.height in 1..MAX_TEXTURE_DIMENSION
+                    decoded.width == dimensions.width &&
+                            decoded.height == dimensions.height
                 ) {
-                    "Недопустимый размер PNG: ${decoded.width}x${decoded.height}."
-                }
-
-                require(
-                    decoded.width.toLong() * decoded.height.toLong() <=
-                            MAX_TEXTURE_PIXELS
-                ) {
-                    "Текстура содержит слишком много пикселей."
+                    "Размеры декодированной текстуры не совпадают с PNG-заголовком."
                 }
 
                 decoded.toComposeImageBitmap()
@@ -615,7 +629,8 @@ private fun DrawScope.drawFace(
         drawTexturedQuad(
             texture = texture,
             screenPoints = screenPoints,
-            uvPoints = face.uvPoints
+            uvPoints = face.uvPoints,
+            shade = face.shade
         )
     } else {
         val path = Path().apply {
@@ -675,11 +690,14 @@ private fun DrawScope.drawFace(
 private fun DrawScope.drawTexturedQuad(
     texture: ImageBitmap,
     screenPoints: List<Offset>,
-    uvPoints: List<Offset>
+    uvPoints: List<Offset>,
+    shade: Float
 ) {
     if (screenPoints.size != 4 || uvPoints.size != 4) {
         return
     }
+
+    val colorFilter = createTextureShadeFilter(shade)
 
     drawTexturedTriangle(
         texture = texture,
@@ -688,7 +706,8 @@ private fun DrawScope.drawTexturedQuad(
         source2 = uvPoints[2],
         target0 = screenPoints[0],
         target1 = screenPoints[1],
-        target2 = screenPoints[2]
+        target2 = screenPoints[2],
+        colorFilter = colorFilter
     )
 
     drawTexturedTriangle(
@@ -698,7 +717,8 @@ private fun DrawScope.drawTexturedQuad(
         source2 = uvPoints[3],
         target0 = screenPoints[0],
         target1 = screenPoints[2],
-        target2 = screenPoints[3]
+        target2 = screenPoints[3],
+        colorFilter = colorFilter
     )
 }
 
@@ -709,7 +729,8 @@ private fun DrawScope.drawTexturedTriangle(
     source2: Offset,
     target0: Offset,
     target1: Offset,
-    target2: Offset
+    target2: Offset,
+    colorFilter: ColorFilter?
 ) {
     val sx1 = source1.x - source0.x
     val sy1 = source1.y - source0.y
@@ -775,9 +796,37 @@ private fun DrawScope.drawTexturedTriangle(
                 texture.width,
                 texture.height
             ),
+            colorFilter = colorFilter,
             filterQuality = FilterQuality.None
         )
     }
+}
+
+/**
+ * Затемняет RGB-каналы текстуры, сохраняя исходный alpha.
+ *
+ * Благодаря этому прозрачные участки PNG остаются
+ * прозрачными и продолжают показывать фон и задние грани.
+ */
+private fun createTextureShadeFilter(
+    shade: Float
+): ColorFilter? {
+    val multiplier = shade.coerceIn(0.35f, 1.2f)
+
+    if (abs(multiplier - 1f) < 0.0001f) {
+        return null
+    }
+
+    return ColorFilter.colorMatrix(
+        ColorMatrix(
+            floatArrayOf(
+                multiplier, 0f, 0f, 0f, 0f,
+                0f, multiplier, 0f, 0f, 0f,
+                0f, 0f, multiplier, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+    )
 }
 
 private fun DrawScope.drawGrid(
