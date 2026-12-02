@@ -11,23 +11,207 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import net.foxmediax.app.npc.GeckoGeometryLoader
 import net.foxmediax.app.npc.GeckoGeometryTransform
+import net.foxmediax.app.npc.GeckoUvMapper
+import org.jetbrains.skia.Image
+import java.io.File
+import java.io.IOException
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
+private const val MAX_TEXTURE_FILE_BYTES = 64L * 1024L * 1024L
+private const val MAX_TEXTURE_DIMENSION = 8192
+private const val MAX_TEXTURE_PIXELS = 33_554_432L
+
+/**
+ * Ищет локальную PNG-текстуру по ссылке customs:<имя>.
+ */
+fun resolveNpcTextureFile(
+    textureReference: String,
+    textureFiles: List<File>
+): File? {
+    if (!textureReference.startsWith("customs:", ignoreCase = true)) {
+        return null
+    }
+
+    val name = textureReference
+        .substringAfter(':')
+        .substringAfterLast('/')
+        .trim()
+
+    if (!Regex("^[a-zA-Z0-9_-]{1,64}$").matches(name)) {
+        return null
+    }
+
+    return textureFiles.firstOrNull { file ->
+        file.isFile &&
+                file.name.equals("$name.png", ignoreCase = true)
+    }
+}
+
+private data class TexturePreviewState(
+    val image: ImageBitmap? = null,
+    val loading: Boolean = false,
+    val message: String? = null,
+    val isError: Boolean = false
+)
+
+@Composable
+private fun rememberTexturePreviewState(
+    textureFile: File?
+): TexturePreviewState {
+    val path = textureFile?.absolutePath
+    val modified = textureFile?.lastModified() ?: 0L
+    val length = textureFile?.length() ?: 0L
+
+    val initialState = if (textureFile == null) {
+        TexturePreviewState(
+            message = "PNG-текстура не подключена."
+        )
+    } else {
+        TexturePreviewState(loading = true)
+    }
+
+    return produceState(
+        initialValue = initialState,
+        key1 = path,
+        key2 = modified,
+        key3 = length
+    ) {
+        if (textureFile == null) {
+            value = initialState
+            return@produceState
+        }
+
+        value = TexturePreviewState(loading = true)
+
+        try {
+            val bitmap = withContext(Dispatchers.IO) {
+                if (!textureFile.isFile) {
+                    throw IOException(
+                        "Файл текстуры не найден: ${textureFile.name}"
+                    )
+                }
+
+                if (textureFile.length() <= 0L) {
+                    throw IOException("Файл текстуры пуст.")
+                }
+
+                if (textureFile.length() > MAX_TEXTURE_FILE_BYTES) {
+                    throw IOException(
+                        "Текстура превышает лимит 64 MB."
+                    )
+                }
+
+                val bytes = textureFile.readBytes()
+                val decoded = Image.makeFromEncoded(bytes)
+
+                require(
+                    decoded.width in 1..MAX_TEXTURE_DIMENSION &&
+                            decoded.height in 1..MAX_TEXTURE_DIMENSION
+                ) {
+                    "Недопустимый размер PNG: ${decoded.width}x${decoded.height}."
+                }
+
+                require(
+                    decoded.width.toLong() * decoded.height.toLong() <=
+                            MAX_TEXTURE_PIXELS
+                ) {
+                    "Текстура содержит слишком много пикселей."
+                }
+
+                decoded.toComposeImageBitmap()
+            }
+
+            value = TexturePreviewState(
+                image = bitmap
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            value = TexturePreviewState(
+                message = error.message
+                    ?: "Не удалось загрузить PNG-текстуру.",
+                isError = true
+            )
+        }
+    }.value
+}
+
+private data class RenderCube(
+    val boneName: String,
+    val vertices: List<GeckoGeometryLoader.Vec3>,
+    val sourceCube: GeckoGeometryLoader.Cube
+)
+
+private data class ProjectedVertex(
+    val x: Float,
+    val y: Float,
+    val depth: Float
+)
+
+private data class RenderFace(
+    val points: List<ProjectedVertex>,
+    val uvPoints: List<Offset>,
+    val depth: Float,
+    val shade: Float
+)
+
+private data class FaceSpec(
+    val face: GeckoUvMapper.Face,
+    val indices: IntArray
+)
+
+private val FACE_SPECS = listOf(
+    FaceSpec(
+        GeckoUvMapper.Face.NORTH,
+        intArrayOf(0, 1, 2, 3)
+    ),
+    FaceSpec(
+        GeckoUvMapper.Face.SOUTH,
+        intArrayOf(5, 4, 7, 6)
+    ),
+    FaceSpec(
+        GeckoUvMapper.Face.WEST,
+        intArrayOf(4, 0, 3, 7)
+    ),
+    FaceSpec(
+        GeckoUvMapper.Face.EAST,
+        intArrayOf(1, 5, 6, 2)
+    ),
+    FaceSpec(
+        GeckoUvMapper.Face.UP,
+        intArrayOf(3, 2, 6, 7)
+    ),
+    FaceSpec(
+        GeckoUvMapper.Face.DOWN,
+        intArrayOf(4, 5, 1, 0)
+    )
+)
+
 @Composable
 fun NpcModelViewport(
     geometry: GeckoGeometryLoader.Geometry?,
+    textureFile: File? = null,
     modifier: Modifier = Modifier
 ) {
     var yaw by remember {
@@ -43,10 +227,27 @@ fun NpcModelViewport(
     }
 
     val transformedCubes = remember(geometry) {
-        geometry?.let {
-            GeckoGeometryTransform.transform(it)
-        }.orEmpty()
+        if (geometry == null) {
+            emptyList()
+        } else {
+            val transformed = GeckoGeometryTransform.transform(geometry)
+            val sourceCubes = geometry.bones.flatMap { it.cubes }
+
+            check(transformed.size == sourceCubes.size) {
+                "Количество преобразованных кубов не совпадает с исходной геометрией."
+            }
+
+            transformed.zip(sourceCubes).map { (result, source) ->
+                RenderCube(
+                    boneName = result.boneName,
+                    vertices = result.vertices,
+                    sourceCube = source
+                )
+            }
+        }
     }
+
+    val textureState = rememberTexturePreviewState(textureFile)
 
     Column(
         modifier = modifier
@@ -98,6 +299,9 @@ fun NpcModelViewport(
             ) {
                 drawModelViewport(
                     cubes = transformedCubes,
+                    texture = textureState.image,
+                    textureWidth = geometry?.description?.textureWidth ?: 64,
+                    textureHeight = geometry?.description?.textureHeight ?: 64,
                     yaw = yaw,
                     pitch = pitch,
                     zoom = zoom
@@ -122,6 +326,32 @@ fun NpcModelViewport(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
+            }
+
+            if (
+                textureState.loading ||
+                textureState.message != null
+            ) {
+                Text(
+                    text = textureState.message
+                        ?: "Загрузка PNG-текстуры...",
+                    color = if (textureState.isError) {
+                        StudioColors.Warning
+                    } else {
+                        StudioColors.TextMuted
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            StudioColors.Surface.copy(alpha = 0.94f),
+                            RoundedCornerShape(6.dp)
+                        )
+                        .padding(
+                            horizontal = 9.dp,
+                            vertical = 6.dp
+                        )
+                )
             }
         }
 
@@ -175,29 +405,11 @@ fun NpcModelViewport(
     }
 }
 
-private data class ProjectedVertex(
-    val x: Float,
-    val y: Float,
-    val depth: Float
-)
-
-private data class RenderFace(
-    val points: List<ProjectedVertex>,
-    val depth: Float,
-    val shade: Float
-)
-
-private val FACE_INDICES = listOf(
-    intArrayOf(0, 1, 2, 3), // front
-    intArrayOf(5, 4, 7, 6), // back
-    intArrayOf(4, 0, 3, 7), // left
-    intArrayOf(1, 5, 6, 2), // right
-    intArrayOf(3, 2, 6, 7), // top
-    intArrayOf(4, 5, 1, 0)  // bottom
-)
-
 private fun DrawScope.drawModelViewport(
-    cubes: List<GeckoGeometryTransform.TransformedCube>,
+    cubes: List<RenderCube>,
+    texture: ImageBitmap?,
+    textureWidth: Int,
+    textureHeight: Int,
     yaw: Float,
     pitch: Float,
     zoom: Float
@@ -219,7 +431,6 @@ private fun DrawScope.drawModelViewport(
         return
     }
 
-    // Bounds are calculated after bone and cube transformations.
     val minX = allVertices.minOf { it.x }
     val minY = allVertices.minOf { it.y }
     val minZ = allVertices.minOf { it.z }
@@ -253,6 +464,18 @@ private fun DrawScope.drawModelViewport(
         pitch.toDouble()
     ).toFloat()
 
+    val uvScaleX = if (texture != null) {
+        texture.width.toFloat() / textureWidth.coerceAtLeast(1)
+    } else {
+        1f
+    }
+
+    val uvScaleY = if (texture != null) {
+        texture.height.toFloat() / textureHeight.coerceAtLeast(1)
+    } else {
+        1f
+    }
+
     val faces = mutableListOf<RenderFace>()
 
     cubes.forEach { cube ->
@@ -275,6 +498,8 @@ private fun DrawScope.drawModelViewport(
             )
         }
 
+        val resolvedUvs = GeckoUvMapper.resolve(cube.sourceCube)
+
         val boneTint = if (
             cube.boneName.contains("head", ignoreCase = true)
         ) {
@@ -283,35 +508,49 @@ private fun DrawScope.drawModelViewport(
             1f
         }
 
-        FACE_INDICES.forEachIndexed { faceIndex, indices ->
-            val facePoints = indices.map {
+        FACE_SPECS.forEach faceLoop@ { spec ->
+            val faceUv = resolvedUvs[spec.face]
+                ?: return@faceLoop
+
+            val points = spec.indices.map {
                 projected[it]
             }
 
-            val depth = facePoints.sumOf {
-                it.depth.toDouble()
-            }.toFloat() / facePoints.size
+            val uvPoints = GeckoUvMapper.corners(faceUv).map {
+                Offset(
+                    x = it.x * uvScaleX,
+                    y = it.y * uvScaleY
+                )
+            }
 
-            val baseShade = when (faceIndex) {
-                4 -> 1.12f
-                2 -> 0.78f
-                3 -> 0.92f
-                5 -> 0.55f
-                1 -> 0.66f
+            val depth = points.sumOf {
+                it.depth.toDouble()
+            }.toFloat() / points.size
+
+            val baseShade = when (spec.face) {
+                GeckoUvMapper.Face.UP -> 1.12f
+                GeckoUvMapper.Face.WEST -> 0.78f
+                GeckoUvMapper.Face.EAST -> 0.92f
+                GeckoUvMapper.Face.DOWN -> 0.55f
+                GeckoUvMapper.Face.SOUTH -> 0.66f
                 else -> 1f
             }
 
             faces += RenderFace(
-                points = facePoints,
+                points = points,
+                uvPoints = uvPoints,
                 depth = depth,
                 shade = baseShade * boneTint
             )
         }
     }
 
-    // Negative depth is farther from the camera.
+    // Painter's algorithm: farther faces are drawn first.
     faces.sortedBy { it.depth }.forEach { face ->
-        drawFace(face)
+        drawFace(
+            face = face,
+            texture = texture
+        )
     }
 
     drawCenterMarker(
@@ -336,11 +575,9 @@ private fun projectVertex(
     val y = vertex.y - centerY
     val z = vertex.z - centerZ
 
-    // Camera rotation around Y.
     val yawX = x * cos(yaw) - z * sin(yaw)
     val yawZ = x * sin(yaw) + z * cos(yaw)
 
-    // Camera rotation around X.
     val pitchY = y * cos(pitch) - yawZ * sin(pitch)
     val pitchZ = y * sin(pitch) + yawZ * cos(pitch)
 
@@ -360,46 +597,175 @@ private fun projectVertex(
 }
 
 private fun DrawScope.drawFace(
-    face: RenderFace
+    face: RenderFace,
+    texture: ImageBitmap?
 ) {
-    if (face.points.size < 3) {
+    if (face.points.size != 4) {
         return
     }
 
-    val path = Path().apply {
-        moveTo(
-            face.points.first().x,
-            face.points.first().y
+    val screenPoints = face.points.map {
+        Offset(it.x, it.y)
+    }
+
+    if (texture != null && face.uvPoints.size == 4) {
+        drawTexturedQuad(
+            texture = texture,
+            screenPoints = screenPoints,
+            uvPoints = face.uvPoints
+        )
+    } else {
+        val path = Path().apply {
+            moveTo(
+                screenPoints[0].x,
+                screenPoints[0].y
+            )
+
+            screenPoints.drop(1).forEach {
+                lineTo(it.x, it.y)
+            }
+
+            close()
+        }
+
+        val shade = face.shade.coerceIn(0.35f, 1.2f)
+        val base = Color(0xFF9C91C8)
+
+        val fill = Color(
+            red = (base.red * shade).coerceIn(0f, 1f),
+            green = (base.green * shade).coerceIn(0f, 1f),
+            blue = (base.blue * shade).coerceIn(0f, 1f),
+            alpha = 0.96f
         )
 
-        face.points.drop(1).forEach {
+        drawPath(
+            path = path,
+            color = fill
+        )
+    }
+
+    val outline = Path().apply {
+        moveTo(
+            screenPoints[0].x,
+            screenPoints[0].y
+        )
+
+        screenPoints.drop(1).forEach {
             lineTo(it.x, it.y)
         }
 
         close()
     }
 
-    val shade = face.shade.coerceIn(0.35f, 1.2f)
-
-    val base = Color(0xFF9C91C8)
-
-    val fill = Color(
-        red = (base.red * shade).coerceIn(0f, 1f),
-        green = (base.green * shade).coerceIn(0f, 1f),
-        blue = (base.blue * shade).coerceIn(0f, 1f),
-        alpha = 0.96f
-    )
-
     drawPath(
-        path = path,
-        color = fill
-    )
-
-    drawPath(
-        path = path,
+        path = outline,
         color = Color(0xFF302B45),
         style = Stroke(width = 1f)
     )
+}
+
+/**
+ * Делит четырёхугольную грань на два треугольника.
+ * Каждый треугольник получает собственное аффинное
+ * преобразование из координат текстуры в экранные.
+ */
+private fun DrawScope.drawTexturedQuad(
+    texture: ImageBitmap,
+    screenPoints: List<Offset>,
+    uvPoints: List<Offset>
+) {
+    if (screenPoints.size != 4 || uvPoints.size != 4) {
+        return
+    }
+
+    drawTexturedTriangle(
+        texture = texture,
+        source0 = uvPoints[0],
+        source1 = uvPoints[1],
+        source2 = uvPoints[2],
+        target0 = screenPoints[0],
+        target1 = screenPoints[1],
+        target2 = screenPoints[2]
+    )
+
+    drawTexturedTriangle(
+        texture = texture,
+        source0 = uvPoints[0],
+        source1 = uvPoints[2],
+        source2 = uvPoints[3],
+        target0 = screenPoints[0],
+        target1 = screenPoints[2],
+        target2 = screenPoints[3]
+    )
+}
+
+private fun DrawScope.drawTexturedTriangle(
+    texture: ImageBitmap,
+    source0: Offset,
+    source1: Offset,
+    source2: Offset,
+    target0: Offset,
+    target1: Offset,
+    target2: Offset
+) {
+    val sx1 = source1.x - source0.x
+    val sy1 = source1.y - source0.y
+
+    val sx2 = source2.x - source0.x
+    val sy2 = source2.y - source0.y
+
+    val determinant = sx1 * sy2 - sx2 * sy1
+
+    if (abs(determinant) < 0.000001f) {
+        return
+    }
+
+    val dx1 = target1.x - target0.x
+    val dy1 = target1.y - target0.y
+
+    val dx2 = target2.x - target0.x
+    val dy2 = target2.y - target0.y
+
+    val a = (dx1 * sy2 - dx2 * sy1) / determinant
+    val c = (dx2 * sx1 - dx1 * sx2) / determinant
+
+    val b = (dy1 * sy2 - dy2 * sy1) / determinant
+    val d = (dy2 * sx1 - dy1 * sx2) / determinant
+
+    val translateX = target0.x -
+            a * source0.x -
+            c * source0.y
+
+    val translateY = target0.y -
+            b * source0.x -
+            d * source0.y
+
+    val matrix = Matrix(
+        floatArrayOf(
+            a, b, 0f, 0f,
+            c, d, 0f, 0f,
+            0f, 0f, 1f, 0f,
+            translateX, translateY, 0f, 1f
+        )
+    )
+
+    val triangleClip = Path().apply {
+        moveTo(target0.x, target0.y)
+        lineTo(target1.x, target1.y)
+        lineTo(target2.x, target2.y)
+        close()
+    }
+
+    withTransform({
+        clipPath(triangleClip)
+        transform(matrix)
+    }) {
+        drawImage(
+            image = texture,
+            topLeft = Offset.Zero,
+            filterQuality = FilterQuality.None
+        )
+    }
 }
 
 private fun DrawScope.drawGrid(
@@ -418,8 +784,8 @@ private fun DrawScope.drawGrid(
     while (x < width) {
         drawLine(
             color = gridColor,
-            start = androidx.compose.ui.geometry.Offset(x, 0f),
-            end = androidx.compose.ui.geometry.Offset(x, height),
+            start = Offset(x, 0f),
+            end = Offset(x, height),
             strokeWidth = 1f
         )
 
@@ -431,8 +797,8 @@ private fun DrawScope.drawGrid(
     while (x >= 0f) {
         drawLine(
             color = gridColor,
-            start = androidx.compose.ui.geometry.Offset(x, 0f),
-            end = androidx.compose.ui.geometry.Offset(x, height),
+            start = Offset(x, 0f),
+            end = Offset(x, height),
             strokeWidth = 1f
         )
 
@@ -444,8 +810,8 @@ private fun DrawScope.drawGrid(
     while (y < height) {
         drawLine(
             color = gridColor,
-            start = androidx.compose.ui.geometry.Offset(0f, y),
-            end = androidx.compose.ui.geometry.Offset(width, y),
+            start = Offset(0f, y),
+            end = Offset(width, y),
             strokeWidth = 1f
         )
 
@@ -457,8 +823,8 @@ private fun DrawScope.drawGrid(
     while (y >= 0f) {
         drawLine(
             color = gridColor,
-            start = androidx.compose.ui.geometry.Offset(0f, y),
-            end = androidx.compose.ui.geometry.Offset(width, y),
+            start = Offset(0f, y),
+            end = Offset(width, y),
             strokeWidth = 1f
         )
 
@@ -473,28 +839,16 @@ private fun DrawScope.drawCenterMarker(
     val marker = Color(0xFF655C84)
 
     drawLine(
-        marker,
-        androidx.compose.ui.geometry.Offset(
-            x - 6f,
-            y
-        ),
-        androidx.compose.ui.geometry.Offset(
-            x + 6f,
-            y
-        ),
-        1f
+        color = marker,
+        start = Offset(x - 6f, y),
+        end = Offset(x + 6f, y),
+        strokeWidth = 1f
     )
 
     drawLine(
-        marker,
-        androidx.compose.ui.geometry.Offset(
-            x,
-            y - 6f
-        ),
-        androidx.compose.ui.geometry.Offset(
-            x,
-            y + 6f
-        ),
-        1f
+        color = marker,
+        start = Offset(x, y - 6f),
+        end = Offset(x, y + 6f),
+        strokeWidth = 1f
     )
 }
