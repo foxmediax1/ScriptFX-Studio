@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import net.foxmediax.app.npc.GeckoGeometryEditor
+import net.foxmediax.app.npc.GeckoGeometryHistory
 import net.foxmediax.app.npc.GeckoGeometryLoader
 import java.io.File
 import kotlin.math.abs
@@ -44,6 +45,49 @@ fun NpcModelWorkspace(
         mutableStateOf<Int?>(null)
     }
 
+    val history = remember(geometry) {
+        GeckoGeometryHistory(maxEntries = 100)
+    }
+
+    var historyRevision by remember(geometry) {
+        mutableStateOf(0)
+    }
+
+    // Привязка возможностей Undo/Redo к Compose.
+    val canUndo = remember(historyRevision) {
+        history.canUndo
+    }
+
+    val canRedo = remember(historyRevision) {
+        history.canRedo
+    }
+
+    /**
+     * Единая точка применения изменений геометрии.
+     *
+     * mergeKey передаётся только для повторяющихся
+     * событий манипулятора.
+     */
+    fun commitGeometry(
+        updatedGeometry: GeckoGeometryLoader.Geometry,
+        mergeKey: String? = null
+    ) {
+        val current = editableGeometry ?: return
+
+        if (current == updatedGeometry) {
+            return
+        }
+
+        history.record(
+            before = current,
+            after = updatedGeometry,
+            mergeKey = mergeKey
+        )
+
+        editableGeometry = updatedGeometry
+        historyRevision++
+    }
+
     fun updateBoneTransform(
         boneName: String,
         pivot: GeckoGeometryLoader.Vec3,
@@ -51,11 +95,13 @@ fun NpcModelWorkspace(
     ) {
         val current = editableGeometry ?: return
 
-        editableGeometry = GeckoGeometryEditor.updateBoneTransform(
-            geometry = current,
-            boneName = boneName,
-            pivot = pivot,
-            rotation = rotation
+        commitGeometry(
+            GeckoGeometryEditor.updateBoneTransform(
+                geometry = current,
+                boneName = boneName,
+                pivot = pivot,
+                rotation = rotation
+            )
         )
     }
 
@@ -65,10 +111,12 @@ fun NpcModelWorkspace(
         val current = editableGeometry ?: return
         val original = geometry ?: return
 
-        editableGeometry = GeckoGeometryEditor.restoreBoneTransform(
-            geometry = current,
-            originalGeometry = original,
-            boneName = boneName
+        commitGeometry(
+            GeckoGeometryEditor.restoreBoneTransform(
+                geometry = current,
+                originalGeometry = original,
+                boneName = boneName
+            )
         )
     }
 
@@ -83,15 +131,17 @@ fun NpcModelWorkspace(
     ) {
         val current = editableGeometry ?: return
 
-        editableGeometry = GeckoGeometryEditor.updateCube(
-            geometry = current,
-            boneName = boneName,
-            cubeIndex = cubeIndex,
-            origin = origin,
-            size = size,
-            pivot = pivot,
-            rotation = rotation,
-            inflate = inflate
+        commitGeometry(
+            GeckoGeometryEditor.updateCube(
+                geometry = current,
+                boneName = boneName,
+                cubeIndex = cubeIndex,
+                origin = origin,
+                size = size,
+                pivot = pivot,
+                rotation = rotation,
+                inflate = inflate
+            )
         )
     }
 
@@ -102,11 +152,13 @@ fun NpcModelWorkspace(
         val current = editableGeometry ?: return
         val original = geometry ?: return
 
-        editableGeometry = GeckoGeometryEditor.restoreCube(
-            geometry = current,
-            originalGeometry = original,
-            boneName = boneName,
-            cubeIndex = cubeIndex
+        commitGeometry(
+            GeckoGeometryEditor.restoreCube(
+                geometry = current,
+                originalGeometry = original,
+                boneName = boneName,
+                cubeIndex = cubeIndex
+            )
         )
     }
 
@@ -114,7 +166,11 @@ fun NpcModelWorkspace(
      * Обработчик манипуляторов.
      *
      * Меняет только Origin и Rotation выбранного куба.
-     * Size, Pivot, Inflate и UV остаются нетронутыми.
+     * Size, Pivot, Inflate и UV остаются нетронутыми,
+     * за исключением переноса явного Pivot вместе с Origin.
+     *
+     * Последовательные обновления одного куба объединяются
+     * в одну запись истории.
      */
     fun updateCubeTransform(
         boneName: String,
@@ -143,7 +199,8 @@ fun NpcModelWorkspace(
             )
         }
 
-        updateCube(
+        val updated = GeckoGeometryEditor.updateCube(
+            geometry = current,
             boneName = boneName,
             cubeIndex = cubeIndex,
             origin = origin,
@@ -152,50 +209,113 @@ fun NpcModelWorkspace(
             rotation = rotation,
             inflate = cube.inflate
         )
+
+        commitGeometry(
+            updatedGeometry = updated,
+            mergeKey = "gizmo:$boneName:$cubeIndex"
+        )
     }
 
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        NpcModelViewport(
-            geometry = editableGeometry,
-            textureFile = textureFile,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxHeight(),
-            selectedBoneName = selectedBoneName,
-            selectedCubeIndex = selectedCubeIndex,
-            onBoneSelected = { boneName ->
-                selectedBoneName = boneName
-                selectedCubeIndex = null
-            },
-            onCubeSelected = { cubeIndex ->
-                selectedCubeIndex = cubeIndex
-            },
-            onCubeTransformChanged = ::updateCubeTransform
-        )
+    fun undoGeometry() {
+        val current = editableGeometry ?: return
 
-        NpcBoneInspector(
-            geometry = editableGeometry,
-            originalGeometry = geometry,
-            selectedBoneName = selectedBoneName,
-            selectedCubeIndex = selectedCubeIndex,
-            onClearSelection = {
-                selectedBoneName = null
-                selectedCubeIndex = null
-            },
-            onSelectCube = {
-                selectedCubeIndex = it
-            },
-            onUpdateTransform = ::updateBoneTransform,
-            onRestoreTransform = ::restoreBoneTransform,
-            onUpdateCube = ::updateCube,
-            onRestoreCube = ::restoreCube,
+        val restored = history.undo(current)
+            ?: return
+
+        editableGeometry = restored
+        historyRevision++
+    }
+
+    fun redoGeometry() {
+        val current = editableGeometry ?: return
+
+        val restored = history.redo(current)
+            ?: return
+
+        editableGeometry = restored
+        historyRevision++
+    }
+
+    Column(
+        modifier = modifier
+    ) {
+        // Панель истории геометрии.
+        Row(
             modifier = Modifier
-                .width(310.dp)
-                .fillMaxHeight()
-        )
+                .fillMaxWidth()
+                .padding(
+                    horizontal = 8.dp,
+                    vertical = 4.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "История модели",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.weight(1f)
+            )
+
+            TextButton(
+                onClick = ::undoGeometry,
+                enabled = canUndo
+            ) {
+                Text("↶ Отменить")
+            }
+
+            TextButton(
+                onClick = ::redoGeometry,
+                enabled = canRedo
+            ) {
+                Text("↷ Повторить")
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            NpcModelViewport(
+                geometry = editableGeometry,
+                textureFile = textureFile,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                selectedBoneName = selectedBoneName,
+                selectedCubeIndex = selectedCubeIndex,
+                onBoneSelected = { boneName ->
+                    selectedBoneName = boneName
+                    selectedCubeIndex = null
+                },
+                onCubeSelected = { cubeIndex ->
+                    selectedCubeIndex = cubeIndex
+                },
+                onCubeTransformChanged = ::updateCubeTransform
+            )
+
+            NpcBoneInspector(
+                geometry = editableGeometry,
+                originalGeometry = geometry,
+                selectedBoneName = selectedBoneName,
+                selectedCubeIndex = selectedCubeIndex,
+                onClearSelection = {
+                    selectedBoneName = null
+                    selectedCubeIndex = null
+                },
+                onSelectCube = {
+                    selectedCubeIndex = it
+                },
+                onUpdateTransform = ::updateBoneTransform,
+                onRestoreTransform = ::restoreBoneTransform,
+                onUpdateCube = ::updateCube,
+                onRestoreCube = ::restoreCube,
+                modifier = Modifier
+                    .width(310.dp)
+                    .fillMaxHeight()
+            )
+        }
     }
 }
 
@@ -478,7 +598,7 @@ fun NpcBoneInspector(
                 )
 
                 Text(
-                    "Все изменения пока хранятся только в текущем предпросмотре. Исходный файл модели не перезаписывается.",
+                    "Изменения хранятся в текущем предпросмотре. Исходный файл модели не перезаписывается.",
                     color = StudioColors.TextMuted,
                     style = MaterialTheme.typography.labelSmall
                 )
