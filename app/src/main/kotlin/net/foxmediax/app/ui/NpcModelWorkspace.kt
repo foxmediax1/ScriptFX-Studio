@@ -22,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import net.foxmediax.app.npc.GeckoGeometryEditor
+import net.foxmediax.app.npc.GeckoGeometryGroupEditor
 import net.foxmediax.app.npc.GeckoGeometryHistory
 import net.foxmediax.app.npc.GeckoGeometryLoader
 import java.io.File
@@ -41,12 +42,10 @@ fun NpcModelWorkspace(
         mutableStateOf<String?>(null)
     }
 
-    // Активный куб. Его параметры отображаются в инспекторе.
     var selectedCubeIndex by remember(geometry) {
         mutableStateOf<Int?>(null)
     }
 
-    // Все выбранные кубы одной кости.
     var selectedCubeIndices by remember(geometry) {
         mutableStateOf<Set<Int>>(emptySet())
     }
@@ -67,21 +66,12 @@ fun NpcModelWorkspace(
         history.canRedo
     }
 
-    /**
-     * Выбирает кость и сбрасывает выделение кубов.
-     */
     fun selectBone(boneName: String?) {
         selectedBoneName = boneName
         selectedCubeIndex = null
         selectedCubeIndices = emptySet()
     }
 
-    /**
-     * Выбирает один куб.
-     *
-     * Используется при выборе куба непосредственно
-     * в 3D viewport.
-     */
     fun selectSingleCube(cubeIndex: Int?) {
         selectedCubeIndex = cubeIndex
 
@@ -92,13 +82,6 @@ fun NpcModelWorkspace(
         }
     }
 
-    /**
-     * Добавляет куб в группу или исключает его из неё.
-     *
-     * При добавлении куб становится активным.
-     * Если активный куб исключён, активным становится
-     * последний оставшийся выбранный куб.
-     */
     fun toggleCubeSelection(cubeIndex: Int) {
         val bone = editableGeometry
             ?.bones
@@ -139,9 +122,6 @@ fun NpcModelWorkspace(
         }
     }
 
-    /**
-     * Выделяет все кубы текущей кости.
-     */
     fun selectAllCubes() {
         val bone = editableGeometry
             ?.bones
@@ -158,30 +138,17 @@ fun NpcModelWorkspace(
             ?: allIndices.firstOrNull()
     }
 
-    /**
-     * Снимает выделение всех кубов,
-     * не снимая выделение самой кости.
-     */
     fun clearCubeSelection() {
         selectedCubeIndices = emptySet()
         selectedCubeIndex = null
     }
 
-    /**
-     * Снимает выделение модели полностью.
-     */
     fun clearModelSelection() {
         selectedBoneName = null
         selectedCubeIndex = null
         selectedCubeIndices = emptySet()
     }
 
-    /**
-     * Единая точка применения изменений геометрии.
-     *
-     * mergeKey используется для последовательных
-     * обновлений от манипуляторов.
-     */
     fun commitGeometry(
         updatedGeometry: GeckoGeometryLoader.Geometry,
         mergeKey: String? = null
@@ -277,10 +244,11 @@ fun NpcModelWorkspace(
     }
 
     /**
-     * Обработчик манипулятора отдельного куба.
+     * Обработчик манипулятора.
      *
-     * Пока групповой манипулятор не подключён,
-     * здесь сохраняется прежнее поведение.
+     * Если выбрана группа, применяем трансформацию ко всем
+     * её кубам. В противном случае оставляем прежнее
+     * редактирование одного куба.
      */
     fun updateCubeTransform(
         boneName: String,
@@ -296,6 +264,39 @@ fun NpcModelWorkspace(
 
         val cube = bone.cubes.getOrNull(cubeIndex)
             ?: return
+
+        val groupIndices = selectedCubeIndices
+            .filter { it in bone.cubes.indices }
+            .toSet()
+
+        if (
+            groupIndices.size > 1 &&
+            cubeIndex in groupIndices &&
+            selectedBoneName == boneName
+        ) {
+            val updated = GeckoGeometryGroupEditor.transformFromActiveCube(
+                geometry = current,
+                boneName = boneName,
+                cubeIndices = groupIndices,
+                activeCubeIndex = cubeIndex,
+                targetOrigin = origin,
+                targetRotation = rotation
+            )
+
+            val mergeKey = buildString {
+                append("gizmo-group:")
+                append(boneName)
+                append(":")
+                append(groupIndices.sorted().joinToString("-"))
+            }
+
+            commitGeometry(
+                updatedGeometry = updated,
+                mergeKey = mergeKey
+            )
+
+            return
+        }
 
         val deltaX = origin.x - cube.origin.x
         val deltaY = origin.y - cube.origin.y
@@ -394,6 +395,7 @@ fun NpcModelWorkspace(
                     .fillMaxHeight(),
                 selectedBoneName = selectedBoneName,
                 selectedCubeIndex = selectedCubeIndex,
+                selectedCubeIndices = selectedCubeIndices,
                 onBoneSelected = ::selectBone,
                 onCubeSelected = ::selectSingleCube,
                 onCubeTransformChanged = ::updateCubeTransform
@@ -488,7 +490,6 @@ fun NpcBoneInspector(
             selectedCube != originalCube
 
     val selectedCount = selectedCubeIndices.size
-
     val totalCubeCount = selectedBone?.cubes?.size ?: 0
 
     Column(
@@ -743,7 +744,7 @@ fun NpcBoneInspector(
                     )
 
                     InspectorHint(
-                        "Параметры ниже относятся только к активному кубу. Групповое перемещение и вращение будут доступны через общий манипулятор."
+                        "Манипулятор в 3D-окне перемещает и вращает всю выделенную группу."
                     )
                 }
 
