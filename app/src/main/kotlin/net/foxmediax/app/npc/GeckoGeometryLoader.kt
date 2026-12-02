@@ -82,7 +82,17 @@ object GeckoGeometryLoader {
         val rotation: Vec3? = null,
         val inflate: Float? = null,
         val mirror: Boolean = false,
-        val uv: CubeUv
+        val uv: CubeUv,
+
+        /**
+         * Исходный индекс куба в JSON-массиве.
+         *
+         * null означает, что куб создан редактором
+         * и ещё не был сохранён в исходном файле.
+         *
+         * После повторной загрузки из JSON индекс назначается заново.
+         */
+        val sourceIndex: Int? = null
     )
 
     data class Bone(
@@ -433,7 +443,8 @@ object GeckoGeometryLoader {
             rotation = rotation,
             inflate = inflate,
             mirror = mirror,
-            uv = uv
+            uv = uv,
+            sourceIndex = index
         )
     }
 
