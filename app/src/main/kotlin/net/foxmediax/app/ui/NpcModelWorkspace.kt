@@ -20,7 +20,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import net.foxmediax.app.npc.GeckoGeometryEditor
 import net.foxmediax.app.npc.GeckoGeometryLoader
@@ -33,8 +32,6 @@ fun NpcModelWorkspace(
     textureFile: File?,
     modifier: Modifier = Modifier
 ) {
-    // Оригинальная geometry остаётся неизменной.
-    // Редактор работает с отдельной копией состояния.
     var editableGeometry by remember(geometry) {
         mutableStateOf(geometry)
     }
@@ -43,7 +40,9 @@ fun NpcModelWorkspace(
         mutableStateOf<String?>(null)
     }
 
-    val displayedGeometry = editableGeometry
+    var selectedCubeIndex by remember(geometry) {
+        mutableStateOf<Int?>(null)
+    }
 
     fun updateBoneTransform(
         boneName: String,
@@ -71,33 +70,79 @@ fun NpcModelWorkspace(
         )
     }
 
+    fun updateCube(
+        boneName: String,
+        cubeIndex: Int,
+        origin: GeckoGeometryLoader.Vec3,
+        size: GeckoGeometryLoader.Vec3,
+        pivot: GeckoGeometryLoader.Vec3?,
+        rotation: GeckoGeometryLoader.Vec3?,
+        inflate: Float?
+    ) {
+        val current = editableGeometry ?: return
+
+        editableGeometry = GeckoGeometryEditor.updateCube(
+            geometry = current,
+            boneName = boneName,
+            cubeIndex = cubeIndex,
+            origin = origin,
+            size = size,
+            pivot = pivot,
+            rotation = rotation,
+            inflate = inflate
+        )
+    }
+
+    fun restoreCube(
+        boneName: String,
+        cubeIndex: Int
+    ) {
+        val current = editableGeometry ?: return
+        val original = geometry ?: return
+
+        editableGeometry = GeckoGeometryEditor.restoreCube(
+            geometry = current,
+            originalGeometry = original,
+            boneName = boneName,
+            cubeIndex = cubeIndex
+        )
+    }
+
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         NpcModelViewport(
-            geometry = displayedGeometry,
+            geometry = editableGeometry,
             textureFile = textureFile,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight(),
             selectedBoneName = selectedBoneName,
-            onBoneSelected = {
-                selectedBoneName = it
+            onBoneSelected = { boneName ->
+                selectedBoneName = boneName
+                selectedCubeIndex = null
             }
         )
 
         NpcBoneInspector(
-            geometry = displayedGeometry,
+            geometry = editableGeometry,
             originalGeometry = geometry,
             selectedBoneName = selectedBoneName,
+            selectedCubeIndex = selectedCubeIndex,
             onClearSelection = {
                 selectedBoneName = null
+                selectedCubeIndex = null
+            },
+            onSelectCube = {
+                selectedCubeIndex = it
             },
             onUpdateTransform = ::updateBoneTransform,
             onRestoreTransform = ::restoreBoneTransform,
+            onUpdateCube = ::updateCube,
+            onRestoreCube = ::restoreCube,
             modifier = Modifier
-                .width(270.dp)
+                .width(310.dp)
                 .fillMaxHeight()
         )
     }
@@ -108,13 +153,25 @@ fun NpcBoneInspector(
     geometry: GeckoGeometryLoader.Geometry?,
     originalGeometry: GeckoGeometryLoader.Geometry?,
     selectedBoneName: String?,
+    selectedCubeIndex: Int?,
     onClearSelection: () -> Unit,
+    onSelectCube: (Int?) -> Unit,
     onUpdateTransform: (
         String,
         GeckoGeometryLoader.Vec3,
         GeckoGeometryLoader.Vec3?
     ) -> Unit,
     onRestoreTransform: (String) -> Unit,
+    onUpdateCube: (
+        String,
+        Int,
+        GeckoGeometryLoader.Vec3,
+        GeckoGeometryLoader.Vec3,
+        GeckoGeometryLoader.Vec3?,
+        GeckoGeometryLoader.Vec3?,
+        Float?
+    ) -> Unit,
+    onRestoreCube: (String, Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val selectedBone = remember(
@@ -135,12 +192,24 @@ fun NpcBoneInspector(
         }
     }
 
+    val selectedCube = selectedBone
+        ?.cubes
+        ?.getOrNull(selectedCubeIndex ?: -1)
+
+    val originalCube = originalBone
+        ?.cubes
+        ?.getOrNull(selectedCubeIndex ?: -1)
+
     val hasTransformChanges = selectedBone != null &&
             originalBone != null &&
             (
                     selectedBone.pivot != originalBone.pivot ||
                             selectedBone.rotation != originalBone.rotation
                     )
+
+    val hasCubeChanges = selectedCube != null &&
+            originalCube != null &&
+            selectedCube != originalCube
 
     Column(
         modifier = modifier
@@ -162,7 +231,7 @@ fun NpcBoneInspector(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "Инспектор кости",
+                "Инспектор модели",
                 color = StudioColors.Text,
                 style = MaterialTheme.typography.titleSmall,
                 modifier = Modifier.weight(1f)
@@ -189,7 +258,7 @@ fun NpcBoneInspector(
 
             selectedBone == null -> {
                 InspectorHint(
-                    "Щёлкни по части модели, чтобы выбрать соответствующую кость."
+                    "Щёлкни по модели, чтобы выбрать кость. После этого можно будет выбрать её кубы."
                 )
             }
 
@@ -200,7 +269,7 @@ fun NpcBoneInspector(
                     style = MaterialTheme.typography.titleMedium
                 )
 
-                if (hasTransformChanges) {
+                if (hasTransformChanges || hasCubeChanges) {
                     Text(
                         "Есть несохранённые изменения",
                         color = StudioColors.AccentHover,
@@ -227,13 +296,13 @@ fun NpcBoneInspector(
                 )
 
                 Text(
-                    "Положение Pivot",
+                    "Трансформация кости",
                     color = StudioColors.Text,
                     style = MaterialTheme.typography.labelLarge
                 )
 
                 Vector3Editor(
-                    key = "${selectedBone.name}:pivot",
+                    key = "${selectedBone.name}:bone:pivot",
                     label = "Pivot",
                     value = selectedBone.pivot,
                     onApply = { newPivot ->
@@ -245,18 +314,8 @@ fun NpcBoneInspector(
                     }
                 )
 
-                HorizontalDivider(
-                    color = StudioColors.Border
-                )
-
-                Text(
-                    "Вращение Rotation",
-                    color = StudioColors.Text,
-                    style = MaterialTheme.typography.labelLarge
-                )
-
                 Vector3Editor(
-                    key = "${selectedBone.name}:rotation",
+                    key = "${selectedBone.name}:bone:rotation",
                     label = "Rotation",
                     value = selectedBone.rotation
                         ?: GeckoGeometryLoader.Vec3.ZERO,
@@ -269,12 +328,91 @@ fun NpcBoneInspector(
                     }
                 )
 
+                OutlinedButton(
+                    onClick = {
+                        onRestoreTransform(selectedBone.name)
+                    },
+                    enabled = hasTransformChanges,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Сбросить трансформацию кости")
+                }
+
+                HorizontalDivider(
+                    color = StudioColors.Border
+                )
+
+                Text(
+                    "Кубы",
+                    color = StudioColors.Text,
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                if (selectedBone.cubes.isEmpty()) {
+                    InspectorHint(
+                        "У выбранной кости нет кубов."
+                    )
+                } else {
+                    selectedBone.cubes.forEachIndexed { index, cube ->
+                        val isSelected = index == selectedCubeIndex
+
+                        TextButton(
+                            onClick = {
+                                onSelectCube(
+                                    if (isSelected) null else index
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(
+                                horizontal = 8.dp,
+                                vertical = 4.dp
+                            )
+                        ) {
+                            Text(
+                                text = buildString {
+                                    append(
+                                        if (isSelected) "● " else "○ "
+                                    )
+                                    append("Куб №${index + 1}")
+                                    append("  ·  ")
+                                    append(
+                                        "${cube.size.x} × ${cube.size.y} × ${cube.size.z}"
+                                    )
+                                },
+                                color = if (isSelected) {
+                                    StudioColors.AccentHover
+                                } else {
+                                    StudioColors.Text
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
+                }
+
+                if (selectedCube != null && selectedCubeIndex != null) {
+                    HorizontalDivider(
+                        color = StudioColors.Border
+                    )
+
+                    CubeInspector(
+                        boneName = selectedBone.name,
+                        cubeIndex = selectedCubeIndex,
+                        cube = selectedCube,
+                        originalCube = originalCube,
+                        inheritedInflate = selectedBone.inflate,
+                        hasChanges = hasCubeChanges,
+                        onUpdate = onUpdateCube,
+                        onRestore = onRestoreCube
+                    )
+                }
+
                 HorizontalDivider(
                     color = StudioColors.Border
                 )
 
                 BoneParameter(
-                    label = "Inflate",
+                    label = "Bone Inflate",
                     value = selectedBone.inflate.toString()
                 )
 
@@ -288,22 +426,8 @@ fun NpcBoneInspector(
                     value = booleanText(selectedBone.reset)
                 )
 
-                HorizontalDivider(
-                    color = StudioColors.Border
-                )
-
-                OutlinedButton(
-                    onClick = {
-                        onRestoreTransform(selectedBone.name)
-                    },
-                    enabled = hasTransformChanges,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Сбросить трансформации")
-                }
-
                 Text(
-                    "Изменения влияют на текущий предпросмотр. Исходный файл модели не перезаписывается.",
+                    "Все изменения пока хранятся только в текущем предпросмотре. Исходный файл модели не перезаписывается.",
                     color = StudioColors.TextMuted,
                     style = MaterialTheme.typography.labelSmall
                 )
@@ -313,10 +437,167 @@ fun NpcBoneInspector(
 }
 
 @Composable
+private fun CubeInspector(
+    boneName: String,
+    cubeIndex: Int,
+    cube: GeckoGeometryLoader.Cube,
+    originalCube: GeckoGeometryLoader.Cube?,
+    inheritedInflate: Float,
+    hasChanges: Boolean,
+    onUpdate: (
+        String,
+        Int,
+        GeckoGeometryLoader.Vec3,
+        GeckoGeometryLoader.Vec3,
+        GeckoGeometryLoader.Vec3?,
+        GeckoGeometryLoader.Vec3?,
+        Float?
+    ) -> Unit,
+    onRestore: (String, Int) -> Unit
+) {
+    val effectivePivot = cube.pivot ?: GeckoGeometryLoader.Vec3(
+        x = cube.origin.x + cube.size.x * 0.5f,
+        y = cube.origin.y + cube.size.y * 0.5f,
+        z = cube.origin.z + cube.size.z * 0.5f
+    )
+
+    val effectiveRotation = cube.rotation
+        ?: GeckoGeometryLoader.Vec3.ZERO
+
+    Text(
+        "Редактирование куба №${cubeIndex + 1}",
+        color = StudioColors.AccentHover,
+        style = MaterialTheme.typography.titleSmall
+    )
+
+    Vector3Editor(
+        key = "$boneName:$cubeIndex:origin",
+        label = "Origin",
+        value = cube.origin,
+        onApply = { newValue ->
+            onUpdate(
+                boneName,
+                cubeIndex,
+                newValue,
+                cube.size,
+                cube.pivot,
+                cube.rotation,
+                cube.inflate
+            )
+        }
+    )
+
+    Vector3Editor(
+        key = "$boneName:$cubeIndex:size",
+        label = "Size",
+        value = cube.size,
+        minimum = 0f,
+        onApply = { newValue ->
+            onUpdate(
+                boneName,
+                cubeIndex,
+                cube.origin,
+                newValue,
+                cube.pivot,
+                cube.rotation,
+                cube.inflate
+            )
+        }
+    )
+
+    Vector3Editor(
+        key = "$boneName:$cubeIndex:pivot",
+        label = "Pivot",
+        value = effectivePivot,
+        onApply = { newValue ->
+            onUpdate(
+                boneName,
+                cubeIndex,
+                cube.origin,
+                cube.size,
+                newValue,
+                cube.rotation,
+                cube.inflate
+            )
+        }
+    )
+
+    Vector3Editor(
+        key = "$boneName:$cubeIndex:rotation",
+        label = "Rotation",
+        value = effectiveRotation,
+        onApply = { newValue ->
+            onUpdate(
+                boneName,
+                cubeIndex,
+                cube.origin,
+                cube.size,
+                cube.pivot,
+                newValue,
+                cube.inflate
+            )
+        }
+    )
+
+    ScalarEditor(
+        key = "$boneName:$cubeIndex:inflate",
+        label = "Inflate",
+        value = cube.inflate ?: inheritedInflate,
+        onApply = { newValue ->
+            onUpdate(
+                boneName,
+                cubeIndex,
+                cube.origin,
+                cube.size,
+                cube.pivot,
+                cube.rotation,
+                newValue
+            )
+        }
+    )
+
+    if (cube.inflate == null) {
+        Text(
+            "Inflate наследуется от кости: $inheritedInflate",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+    } else {
+        OutlinedButton(
+            onClick = {
+                onUpdate(
+                    boneName,
+                    cubeIndex,
+                    cube.origin,
+                    cube.size,
+                    cube.pivot,
+                    cube.rotation,
+                    null
+                )
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Наследовать Inflate кости")
+        }
+    }
+
+    OutlinedButton(
+        onClick = {
+            onRestore(boneName, cubeIndex)
+        },
+        enabled = hasChanges && originalCube != null,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text("Сбросить параметры куба")
+    }
+}
+
+@Composable
 private fun Vector3Editor(
     key: String,
     label: String,
     value: GeckoGeometryLoader.Vec3,
+    minimum: Float = -1_000_000f,
     onApply: (GeckoGeometryLoader.Vec3) -> Unit
 ) {
     var x by remember(key, value) {
@@ -332,9 +613,9 @@ private fun Vector3Editor(
     }
 
     val parsedVector = remember(x, y, z) {
-        val parsedX = parseCoordinate(x)
-        val parsedY = parseCoordinate(y)
-        val parsedZ = parseCoordinate(z)
+        val parsedX = parseCoordinate(x, minimum)
+        val parsedY = parseCoordinate(y, minimum)
+        val parsedZ = parseCoordinate(z, minimum)
 
         if (
             parsedX != null &&
@@ -366,25 +647,19 @@ private fun Vector3Editor(
         AxisInput(
             axis = "X",
             value = x,
-            onValueChange = {
-                x = it
-            }
+            onValueChange = { x = it }
         )
 
         AxisInput(
             axis = "Y",
             value = y,
-            onValueChange = {
-                y = it
-            }
+            onValueChange = { y = it }
         )
 
         AxisInput(
             axis = "Z",
             value = z,
-            onValueChange = {
-                z = it
-            }
+            onValueChange = { z = it }
         )
 
         Button(
@@ -399,7 +674,84 @@ private fun Vector3Editor(
 
         if (parsedVector == null) {
             Text(
-                "Введи корректные числа в допустимом диапазоне.",
+                if (minimum == 0f) {
+                    "Размеры должны быть числами от 0 до 1 000 000."
+                } else {
+                    "Введи корректные числа в допустимом диапазоне."
+                },
+                color = StudioColors.Warning,
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScalarEditor(
+    key: String,
+    label: String,
+    value: Float,
+    onApply: (Float) -> Unit
+) {
+    var text by remember(key, value) {
+        mutableStateOf(value.toString())
+    }
+
+    val parsed = remember(text) {
+        text.trim()
+            .replace(',', '.')
+            .toFloatOrNull()
+            ?.takeIf {
+                it.isFinite() && it in -64f..64f
+            }
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            label,
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        BasicTextField(
+            value = text,
+            onValueChange = { text = it },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodySmall.copy(
+                color = StudioColors.Text
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    StudioColors.Background,
+                    RoundedCornerShape(5.dp)
+                )
+                .border(
+                    1.dp,
+                    StudioColors.Border,
+                    RoundedCornerShape(5.dp)
+                )
+                .padding(
+                    horizontal = 9.dp,
+                    vertical = 8.dp
+                )
+        )
+
+        Button(
+            onClick = {
+                parsed?.let(onApply)
+            },
+            enabled = parsed != null && parsed != value,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Применить")
+        }
+
+        if (parsed == null) {
+            Text(
+                "Inflate должен быть числом от -64 до 64.",
                 color = StudioColors.Warning,
                 style = MaterialTheme.typography.labelSmall
             )
@@ -484,7 +836,10 @@ private fun BoneParameter(
     }
 }
 
-private fun parseCoordinate(value: String): Float? {
+private fun parseCoordinate(
+    value: String,
+    minimum: Float
+): Float? {
     val parsed = value
         .trim()
         .replace(',', '.')
@@ -495,7 +850,7 @@ private fun parseCoordinate(value: String): Float? {
         return null
     }
 
-    if (abs(parsed) > 1_000_000f) {
+    if (parsed < minimum || parsed > 1_000_000f) {
         return null
     }
 
