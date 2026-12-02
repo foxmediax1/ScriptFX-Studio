@@ -788,9 +788,31 @@ fun NpcModelWorkspace(
     val canRemoveCube = hasActiveCube &&
             !isSavingModel
 
+    // Фиксируем значения делегированных Compose-state
+    // в локальных неизменяемых переменных.
+    val activeBoneName = selectedBoneName
+    val activeCubeIndex = selectedCubeIndex
+
     val uvSelectedCube = structureBone
         ?.cubes
-        ?.getOrNull(selectedCubeIndex ?: -1)
+        ?.getOrNull(activeCubeIndex ?: -1)
+
+    // Создаём снимок выбранного куба для UV-редактора.
+    // В дальнейшем callback использует только значения из этого снимка.
+    val uvSelection = if (
+        activeBoneName != null &&
+        activeCubeIndex != null
+    ) {
+        uvSelectedCube?.let { cube ->
+            Triple(
+                activeBoneName,
+                activeCubeIndex,
+                cube
+            )
+        }
+    } else {
+        null
+    }
 
     Column(
         modifier = modifier
@@ -903,13 +925,9 @@ fun NpcModelWorkspace(
                     onCubeTransformChanged = ::updateCubeTransform
                 )
 
-                if (
-                    uvSelectedCube != null &&
-                    selectedBoneName != null &&
-                    selectedCubeIndex != null
-                ) {
+                uvSelection?.let { (boneName, cubeIndex, cube) ->
                     NpcUvViewport(
-                        cube = uvSelectedCube,
+                        cube = cube,
                         textureFile = textureFile,
                         textureWidth = editableGeometry
                             ?.description
@@ -924,8 +942,8 @@ fun NpcModelWorkspace(
                             .height(230.dp),
                         onUvChanged = { updatedUv ->
                             updateCubeUv(
-                                selectedBoneName,
-                                selectedCubeIndex,
+                                boneName,
+                                cubeIndex,
                                 updatedUv
                             )
                         }
