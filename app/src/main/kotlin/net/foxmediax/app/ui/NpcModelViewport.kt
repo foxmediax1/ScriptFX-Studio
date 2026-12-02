@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.Canvas
@@ -15,28 +14,46 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 import net.foxmediax.app.npc.GeckoGeometryLoader
+import net.foxmediax.app.npc.GeckoGeometryTransform
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 @Composable
 fun NpcModelViewport(
     geometry: GeckoGeometryLoader.Geometry?,
     modifier: Modifier = Modifier
 ) {
-    var yaw by remember { mutableFloatStateOf(-35f) }
-    var pitch by remember { mutableFloatStateOf(-15f) }
-    var zoom by remember { mutableFloatStateOf(1f) }
+    var yaw by remember {
+        mutableFloatStateOf(-35f)
+    }
+
+    var pitch by remember {
+        mutableFloatStateOf(-15f)
+    }
+
+    var zoom by remember {
+        mutableFloatStateOf(1f)
+    }
+
+    val transformedCubes = remember(geometry) {
+        geometry?.let {
+            GeckoGeometryTransform.transform(it)
+        }.orEmpty()
+    }
 
     Column(
         modifier = modifier
-            .background(StudioColors.Background, RoundedCornerShape(8.dp))
+            .background(
+                StudioColors.Background,
+                RoundedCornerShape(8.dp)
+            )
             .padding(8.dp)
     ) {
         Row(
@@ -44,23 +61,17 @@ fun NpcModelViewport(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = geometry?.description?.identifier ?: "3D предпросмотр",
+                text = geometry?.description?.identifier
+                    ?: "3D предпросмотр",
                 color = StudioColors.TextMuted,
                 style = MaterialTheme.typography.labelSmall,
                 modifier = Modifier.weight(1f)
             )
 
             Text(
-                text = "Сброс",
-                color = StudioColors.AccentHover,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier
-                    .padding(horizontal = 8.dp)
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            // Reset is handled by the clickable controls below.
-                        }
-                    }
+                text = "${transformedCubes.size} куб.",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
             )
         }
 
@@ -68,6 +79,7 @@ fun NpcModelViewport(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .clip(RoundedCornerShape(6.dp))
         ) {
             Canvas(
                 modifier = Modifier
@@ -75,21 +87,24 @@ fun NpcModelViewport(
                     .pointerInput(geometry) {
                         detectDragGestures { change, drag ->
                             change.consume()
+
                             yaw += drag.x * 0.65f
-                            pitch = (pitch + drag.y * 0.45f)
-                                .coerceIn(-89f, 89f)
+
+                            pitch = (
+                                    pitch + drag.y * 0.45f
+                                    ).coerceIn(-89f, 89f)
                         }
                     }
             ) {
                 drawModelViewport(
-                    geometry = geometry,
+                    cubes = transformedCubes,
                     yaw = yaw,
                     pitch = pitch,
                     zoom = zoom
                 )
             }
 
-            if (geometry == null || geometry.cubeCount == 0) {
+            if (transformedCubes.isEmpty()) {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -100,6 +115,7 @@ fun NpcModelViewport(
                         color = StudioColors.Text,
                         style = MaterialTheme.typography.titleSmall
                     )
+
                     Text(
                         "Импортируй GeckoLib .geo.json",
                         color = StudioColors.TextMuted,
@@ -121,7 +137,9 @@ fun NpcModelViewport(
 
             Slider(
                 value = zoom,
-                onValueChange = { zoom = it },
+                onValueChange = {
+                    zoom = it
+                },
                 valueRange = 0.35f..3.5f,
                 modifier = Modifier.weight(1f)
             )
@@ -157,12 +175,6 @@ fun NpcModelViewport(
     }
 }
 
-private data class ViewVertex(
-    val x: Float,
-    val y: Float,
-    val z: Float
-)
-
 private data class ProjectedVertex(
     val x: Float,
     val y: Float,
@@ -175,30 +187,46 @@ private data class RenderFace(
     val shade: Float
 )
 
+private val FACE_INDICES = listOf(
+    intArrayOf(0, 1, 2, 3), // front
+    intArrayOf(5, 4, 7, 6), // back
+    intArrayOf(4, 0, 3, 7), // left
+    intArrayOf(1, 5, 6, 2), // right
+    intArrayOf(3, 2, 6, 7), // top
+    intArrayOf(4, 5, 1, 0)  // bottom
+)
+
 private fun DrawScope.drawModelViewport(
-    geometry: GeckoGeometryLoader.Geometry?,
+    cubes: List<GeckoGeometryTransform.TransformedCube>,
     yaw: Float,
     pitch: Float,
     zoom: Float
 ) {
-    val w = size.width
-    val h = size.height
+    val width = size.width
+    val height = size.height
 
-    drawGrid(w, h)
+    drawGrid(width, height)
 
-    if (geometry == null || geometry.cubeCount == 0) return
-
-    val cubes = geometry.bones.flatMap { bone ->
-        bone.cubes.map { cube -> bone to cube }
+    if (cubes.isEmpty()) {
+        return
     }
 
-    val minX = cubes.minOf { (_, cube) -> cube.origin.x - cube.inflate }
-    val minY = cubes.minOf { (_, cube) -> cube.origin.y - cube.inflate }
-    val minZ = cubes.minOf { (_, cube) -> cube.origin.z - cube.inflate }
+    val allVertices = cubes.flatMap {
+        it.vertices
+    }
 
-    val maxX = cubes.maxOf { (_, cube) -> cube.origin.x + cube.size.x + cube.inflate }
-    val maxY = cubes.maxOf { (_, cube) -> cube.origin.y + cube.size.y + cube.inflate }
-    val maxZ = cubes.maxOf { (_, cube) -> cube.origin.z + cube.size.z + cube.inflate }
+    if (allVertices.isEmpty()) {
+        return
+    }
+
+    // Bounds are calculated after bone and cube transformations.
+    val minX = allVertices.minOf { it.x }
+    val minY = allVertices.minOf { it.y }
+    val minZ = allVertices.minOf { it.z }
+
+    val maxX = allVertices.maxOf { it.x }
+    val maxY = allVertices.maxOf { it.y }
+    val maxZ = allVertices.maxOf { it.z }
 
     val centerX = (minX + maxX) * 0.5f
     val centerY = (minY + maxY) * 0.5f
@@ -206,68 +234,63 @@ private fun DrawScope.drawModelViewport(
 
     val extent = max(
         maxX - minX,
-        max(maxY - minY, maxZ - minZ)
+        max(
+            maxY - minY,
+            maxZ - minZ
+        )
     ).coerceAtLeast(1f)
 
-    val fitScale = min(w, h) * 0.62f / extent
+    val fitScale = min(width, height) * 0.62f / extent
     val scale = fitScale * zoom
 
     val cameraDistance = extent * 4.5f
-    val yawRad = Math.toRadians(yaw.toDouble()).toFloat()
-    val pitchRad = Math.toRadians(pitch.toDouble()).toFloat()
+
+    val yawRadians = Math.toRadians(
+        yaw.toDouble()
+    ).toFloat()
+
+    val pitchRadians = Math.toRadians(
+        pitch.toDouble()
+    ).toFloat()
 
     val faces = mutableListOf<RenderFace>()
 
-    cubes.forEach { (bone, cube) ->
-        val x0 = cube.origin.x - cube.inflate
-        val y0 = cube.origin.y - cube.inflate
-        val z0 = cube.origin.z - cube.inflate
+    cubes.forEach { cube ->
+        if (cube.vertices.size != 8) {
+            return@forEach
+        }
 
-        val x1 = cube.origin.x + cube.size.x + cube.inflate
-        val y1 = cube.origin.y + cube.size.y + cube.inflate
-        val z1 = cube.origin.z + cube.size.z + cube.inflate
-
-        val localVertices = listOf(
-            ViewVertex(x0, y0, z0),
-            ViewVertex(x1, y0, z0),
-            ViewVertex(x1, y1, z0),
-            ViewVertex(x0, y1, z0),
-            ViewVertex(x0, y0, z1),
-            ViewVertex(x1, y0, z1),
-            ViewVertex(x1, y1, z1),
-            ViewVertex(x0, y1, z1)
-        )
-
-        val projected = localVertices.map { vertex ->
+        val projected = cube.vertices.map { vertex ->
             projectVertex(
                 vertex = vertex,
                 centerX = centerX,
                 centerY = centerY,
                 centerZ = centerZ,
-                yaw = yawRad,
-                pitch = pitchRad,
+                yaw = yawRadians,
+                pitch = pitchRadians,
                 scale = scale,
                 cameraDistance = cameraDistance,
-                screenCenterX = w * 0.5f,
-                screenCenterY = h * 0.56f
+                screenCenterX = width * 0.5f,
+                screenCenterY = height * 0.56f
             )
         }
 
-        val faceIndices = listOf(
-            intArrayOf(0, 1, 2, 3), // front
-            intArrayOf(5, 4, 7, 6), // back
-            intArrayOf(4, 0, 3, 7), // left
-            intArrayOf(1, 5, 6, 2), // right
-            intArrayOf(3, 2, 6, 7), // top
-            intArrayOf(4, 5, 1, 0)  // bottom
-        )
+        val boneTint = if (
+            cube.boneName.contains("head", ignoreCase = true)
+        ) {
+            1.05f
+        } else {
+            1f
+        }
 
-        val boneTint = if (bone.name.contains("head", true)) 1.05f else 1f
+        FACE_INDICES.forEachIndexed { faceIndex, indices ->
+            val facePoints = indices.map {
+                projected[it]
+            }
 
-        faceIndices.forEachIndexed { faceIndex, indices ->
-            val facePoints = indices.map { projected[it] }
-            val depth = facePoints.sumOf { it.depth.toDouble() }.toFloat() /
-                    facePoints.size
+            val depth = facePoints.sumOf {
+                it.depth.toDouble()
+            }.toFloat() / facePoints.size
 
             val baseShade = when (faceIndex) {
                 4 -> 1.12f
@@ -286,19 +309,19 @@ private fun DrawScope.drawModelViewport(
         }
     }
 
-    // Farther faces first (Painter's algorithm).
-    faces.sortedByDescending { it.depth }.forEach { face ->
+    // Negative depth is farther from the camera.
+    faces.sortedBy { it.depth }.forEach { face ->
         drawFace(face)
     }
 
     drawCenterMarker(
-        x = w * 0.5f,
-        y = h * 0.56f
+        x = width * 0.5f,
+        y = height * 0.56f
     )
 }
 
 private fun projectVertex(
-    vertex: ViewVertex,
+    vertex: GeckoGeometryLoader.Vec3,
     centerX: Float,
     centerY: Float,
     centerZ: Float,
@@ -313,19 +336,19 @@ private fun projectVertex(
     val y = vertex.y - centerY
     val z = vertex.z - centerZ
 
-    // Rotate around Y.
+    // Camera rotation around Y.
     val yawX = x * cos(yaw) - z * sin(yaw)
     val yawZ = x * sin(yaw) + z * cos(yaw)
 
-    // Rotate around X.
+    // Camera rotation around X.
     val pitchY = y * cos(pitch) - yawZ * sin(pitch)
     val pitchZ = y * sin(pitch) + yawZ * cos(pitch)
 
     val depth = pitchZ
 
-    // Perspective projection with a safe denominator.
-    val denominator = (cameraDistance - depth)
-        .coerceAtLeast(cameraDistance * 0.25f)
+    val denominator = (
+            cameraDistance - depth
+            ).coerceAtLeast(cameraDistance * 0.25f)
 
     val perspective = cameraDistance / denominator
 
@@ -336,20 +359,30 @@ private fun projectVertex(
     )
 }
 
-private fun DrawScope.drawFace(face: RenderFace) {
-    if (face.points.size < 3) return
+private fun DrawScope.drawFace(
+    face: RenderFace
+) {
+    if (face.points.size < 3) {
+        return
+    }
 
     val path = Path().apply {
-        moveTo(face.points.first().x, face.points.first().y)
+        moveTo(
+            face.points.first().x,
+            face.points.first().y
+        )
+
         face.points.drop(1).forEach {
             lineTo(it.x, it.y)
         }
+
         close()
     }
 
     val shade = face.shade.coerceIn(0.35f, 1.2f)
 
     val base = Color(0xFF9C91C8)
+
     val fill = Color(
         red = (base.red * shade).coerceIn(0f, 1f),
         green = (base.green * shade).coerceIn(0f, 1f),
@@ -374,12 +407,14 @@ private fun DrawScope.drawGrid(
     height: Float
 ) {
     val spacing = 28f
+
     val centerX = width * 0.5f
     val centerY = height * 0.68f
 
     val gridColor = Color(0xFF282630)
 
     var x = centerX
+
     while (x < width) {
         drawLine(
             color = gridColor,
@@ -387,10 +422,12 @@ private fun DrawScope.drawGrid(
             end = androidx.compose.ui.geometry.Offset(x, height),
             strokeWidth = 1f
         )
+
         x += spacing
     }
 
     x = centerX - spacing
+
     while (x >= 0f) {
         drawLine(
             color = gridColor,
@@ -398,10 +435,12 @@ private fun DrawScope.drawGrid(
             end = androidx.compose.ui.geometry.Offset(x, height),
             strokeWidth = 1f
         )
+
         x -= spacing
     }
 
     var y = centerY
+
     while (y < height) {
         drawLine(
             color = gridColor,
@@ -409,10 +448,12 @@ private fun DrawScope.drawGrid(
             end = androidx.compose.ui.geometry.Offset(width, y),
             strokeWidth = 1f
         )
+
         y += spacing
     }
 
     y = centerY - spacing
+
     while (y >= 0f) {
         drawLine(
             color = gridColor,
@@ -420,6 +461,7 @@ private fun DrawScope.drawGrid(
             end = androidx.compose.ui.geometry.Offset(width, y),
             strokeWidth = 1f
         )
+
         y -= spacing
     }
 }
@@ -432,15 +474,27 @@ private fun DrawScope.drawCenterMarker(
 
     drawLine(
         marker,
-        androidx.compose.ui.geometry.Offset(x - 6f, y),
-        androidx.compose.ui.geometry.Offset(x + 6f, y),
+        androidx.compose.ui.geometry.Offset(
+            x - 6f,
+            y
+        ),
+        androidx.compose.ui.geometry.Offset(
+            x + 6f,
+            y
+        ),
         1f
     )
 
     drawLine(
         marker,
-        androidx.compose.ui.geometry.Offset(x, y - 6f),
-        androidx.compose.ui.geometry.Offset(x, y + 6f),
+        androidx.compose.ui.geometry.Offset(
+            x,
+            y - 6f
+        ),
+        androidx.compose.ui.geometry.Offset(
+            x,
+            y + 6f
+        ),
         1f
     )
 }
