@@ -115,7 +115,7 @@ class GeckoGeometryExporterTest {
         )
 
         assertEquals(
-            original.geometriesForTestSecondaryCubeCount(),
+            1,
             parsed.geometries[1].cubeCount
         )
     }
@@ -151,10 +151,10 @@ class GeckoGeometryExporterTest {
 
         assertTrue(cube["uv"] is JsonArray)
 
-        assertEquals(
-            "[0.0,0.0]",
-            cube["uv"].toString()
-        )
+        val uv = cube["uv"]!!.jsonArray
+
+        assertEquals(0f, uv[0].jsonPrimitive.content.toFloat())
+        assertEquals(0f, uv[1].jsonPrimitive.content.toFloat())
     }
 
     @Test
@@ -372,11 +372,6 @@ class GeckoGeometryExporterTest {
                 )
             )
         )
-    }
-
-    private fun GeckoGeometryLoader.Model
-            .geometriesForTestSecondaryCubeCount(): Int {
-        return geometries[1].cubeCount
     }
 
     private companion object {
