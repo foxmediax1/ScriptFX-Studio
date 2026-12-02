@@ -41,8 +41,14 @@ fun NpcModelWorkspace(
         mutableStateOf<String?>(null)
     }
 
+    // Активный куб. Его параметры отображаются в инспекторе.
     var selectedCubeIndex by remember(geometry) {
         mutableStateOf<Int?>(null)
+    }
+
+    // Все выбранные кубы одной кости.
+    var selectedCubeIndices by remember(geometry) {
+        mutableStateOf<Set<Int>>(emptySet())
     }
 
     val history = remember(geometry) {
@@ -53,7 +59,6 @@ fun NpcModelWorkspace(
         mutableStateOf(0)
     }
 
-    // Привязка возможностей Undo/Redo к Compose.
     val canUndo = remember(historyRevision) {
         history.canUndo
     }
@@ -63,10 +68,119 @@ fun NpcModelWorkspace(
     }
 
     /**
+     * Выбирает кость и сбрасывает выделение кубов.
+     */
+    fun selectBone(boneName: String?) {
+        selectedBoneName = boneName
+        selectedCubeIndex = null
+        selectedCubeIndices = emptySet()
+    }
+
+    /**
+     * Выбирает один куб.
+     *
+     * Используется при выборе куба непосредственно
+     * в 3D viewport.
+     */
+    fun selectSingleCube(cubeIndex: Int?) {
+        selectedCubeIndex = cubeIndex
+
+        selectedCubeIndices = if (cubeIndex == null) {
+            emptySet()
+        } else {
+            setOf(cubeIndex)
+        }
+    }
+
+    /**
+     * Добавляет куб в группу или исключает его из неё.
+     *
+     * При добавлении куб становится активным.
+     * Если активный куб исключён, активным становится
+     * последний оставшийся выбранный куб.
+     */
+    fun toggleCubeSelection(cubeIndex: Int) {
+        val bone = editableGeometry
+            ?.bones
+            ?.firstOrNull {
+                it.name == selectedBoneName
+            } ?: return
+
+        if (cubeIndex !in bone.cubes.indices) {
+            return
+        }
+
+        val updatedSelection = selectedCubeIndices.toMutableSet()
+
+        if (cubeIndex in updatedSelection) {
+            updatedSelection.remove(cubeIndex)
+        } else {
+            updatedSelection.add(cubeIndex)
+        }
+
+        selectedCubeIndices = updatedSelection.toSet()
+
+        selectedCubeIndex = when {
+            cubeIndex in updatedSelection -> {
+                cubeIndex
+            }
+
+            selectedCubeIndex == cubeIndex -> {
+                updatedSelection.maxOrNull()
+            }
+
+            selectedCubeIndex !in updatedSelection -> {
+                updatedSelection.maxOrNull()
+            }
+
+            else -> {
+                selectedCubeIndex
+            }
+        }
+    }
+
+    /**
+     * Выделяет все кубы текущей кости.
+     */
+    fun selectAllCubes() {
+        val bone = editableGeometry
+            ?.bones
+            ?.firstOrNull {
+                it.name == selectedBoneName
+            } ?: return
+
+        val allIndices = bone.cubes.indices.toSet()
+
+        selectedCubeIndices = allIndices
+
+        selectedCubeIndex = selectedCubeIndex
+            ?.takeIf { it in allIndices }
+            ?: allIndices.firstOrNull()
+    }
+
+    /**
+     * Снимает выделение всех кубов,
+     * не снимая выделение самой кости.
+     */
+    fun clearCubeSelection() {
+        selectedCubeIndices = emptySet()
+        selectedCubeIndex = null
+    }
+
+    /**
+     * Снимает выделение модели полностью.
+     */
+    fun clearModelSelection() {
+        selectedBoneName = null
+        selectedCubeIndex = null
+        selectedCubeIndices = emptySet()
+    }
+
+    /**
      * Единая точка применения изменений геометрии.
      *
-     * mergeKey передаётся только для повторяющихся
-     * событий манипулятора.
+     * mergeKey используется для последовательных
+     * обновлений от манипуляторов.
      */
     fun commitGeometry(
         updatedGeometry: GeckoGeometryLoader.Geometry,
@@ -163,14 +277,10 @@ fun NpcModelWorkspace(
     }
 
     /**
-     * Обработчик манипуляторов.
+     * Обработчик манипулятора отдельного куба.
      *
-     * Меняет только Origin и Rotation выбранного куба.
-     * Size, Pivot, Inflate и UV остаются нетронутыми,
-     * за исключением переноса явного Pivot вместе с Origin.
-     *
-     * Последовательные обновления одного куба объединяются
-     * в одну запись истории.
+     * Пока групповой манипулятор не подключён,
+     * здесь сохраняется прежнее поведение.
      */
     fun updateCubeTransform(
         boneName: String,
@@ -239,7 +349,6 @@ fun NpcModelWorkspace(
     Column(
         modifier = modifier
     ) {
-        // Панель истории геометрии.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -285,13 +394,8 @@ fun NpcModelWorkspace(
                     .fillMaxHeight(),
                 selectedBoneName = selectedBoneName,
                 selectedCubeIndex = selectedCubeIndex,
-                onBoneSelected = { boneName ->
-                    selectedBoneName = boneName
-                    selectedCubeIndex = null
-                },
-                onCubeSelected = { cubeIndex ->
-                    selectedCubeIndex = cubeIndex
-                },
+                onBoneSelected = ::selectBone,
+                onCubeSelected = ::selectSingleCube,
                 onCubeTransformChanged = ::updateCubeTransform
             )
 
@@ -300,13 +404,11 @@ fun NpcModelWorkspace(
                 originalGeometry = geometry,
                 selectedBoneName = selectedBoneName,
                 selectedCubeIndex = selectedCubeIndex,
-                onClearSelection = {
-                    selectedBoneName = null
-                    selectedCubeIndex = null
-                },
-                onSelectCube = {
-                    selectedCubeIndex = it
-                },
+                selectedCubeIndices = selectedCubeIndices,
+                onClearSelection = ::clearModelSelection,
+                onToggleCubeSelection = ::toggleCubeSelection,
+                onSelectAllCubes = ::selectAllCubes,
+                onClearCubeSelection = ::clearCubeSelection,
                 onUpdateTransform = ::updateBoneTransform,
                 onRestoreTransform = ::restoreBoneTransform,
                 onUpdateCube = ::updateCube,
@@ -325,8 +427,11 @@ fun NpcBoneInspector(
     originalGeometry: GeckoGeometryLoader.Geometry?,
     selectedBoneName: String?,
     selectedCubeIndex: Int?,
+    selectedCubeIndices: Set<Int>,
     onClearSelection: () -> Unit,
-    onSelectCube: (Int?) -> Unit,
+    onToggleCubeSelection: (Int) -> Unit,
+    onSelectAllCubes: () -> Unit,
+    onClearCubeSelection: () -> Unit,
     onUpdateTransform: (
         String,
         GeckoGeometryLoader.Vec3,
@@ -381,6 +486,10 @@ fun NpcBoneInspector(
     val hasCubeChanges = selectedCube != null &&
             originalCube != null &&
             selectedCube != originalCube
+
+    val selectedCount = selectedCubeIndices.size
+
+    val totalCubeCount = selectedBone?.cubes?.size ?: 0
 
     Column(
         modifier = modifier
@@ -513,25 +622,75 @@ fun NpcBoneInspector(
                     color = StudioColors.Border
                 )
 
-                Text(
-                    "Кубы",
-                    color = StudioColors.Text,
-                    style = MaterialTheme.typography.labelLarge
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Кубы",
+                        color = StudioColors.Text,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    Text(
+                        "$selectedCount / $totalCubeCount",
+                        color = StudioColors.AccentHover,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
 
                 if (selectedBone.cubes.isEmpty()) {
                     InspectorHint(
                         "У выбранной кости нет кубов."
                     )
                 } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TextButton(
+                            onClick = onSelectAllCubes,
+                            enabled = selectedCubeIndices.size != totalCubeCount,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(
+                                horizontal = 4.dp,
+                                vertical = 4.dp
+                            )
+                        ) {
+                            Text(
+                                "Выделить все",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+
+                        TextButton(
+                            onClick = onClearCubeSelection,
+                            enabled = selectedCubeIndices.isNotEmpty(),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(
+                                horizontal = 4.dp,
+                                vertical = 4.dp
+                            )
+                        ) {
+                            Text(
+                                "Снять выделение",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+
+                    InspectorHint(
+                        "Нажимай на кубы в списке, чтобы добавлять их в группу или убирать из неё. Активный куб открывается для редактирования ниже."
+                    )
+
                     selectedBone.cubes.forEachIndexed { index, cube ->
-                        val isSelected = index == selectedCubeIndex
+                        val isSelected = index in selectedCubeIndices
+                        val isActive = index == selectedCubeIndex
 
                         TextButton(
                             onClick = {
-                                onSelectCube(
-                                    if (isSelected) null else index
-                                )
+                                onToggleCubeSelection(index)
                             },
                             modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(
@@ -542,23 +701,50 @@ fun NpcBoneInspector(
                             Text(
                                 text = buildString {
                                     append(
-                                        if (isSelected) "● " else "○ "
+                                        when {
+                                            isActive -> "● "
+                                            isSelected -> "◆ "
+                                            else -> "○ "
+                                        }
                                     )
+
                                     append("Куб №${index + 1}")
+
+                                    if (isActive) {
+                                        append("  ·  Активный")
+                                    }
+
                                     append("  ·  ")
+
                                     append(
                                         "${cube.size.x} × ${cube.size.y} × ${cube.size.z}"
                                     )
                                 },
-                                color = if (isSelected) {
-                                    StudioColors.AccentHover
-                                } else {
-                                    StudioColors.Text
+                                color = when {
+                                    isActive -> StudioColors.AccentHover
+                                    isSelected -> StudioColors.Accent
+                                    else -> StudioColors.Text
                                 },
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
                     }
+                }
+
+                if (selectedCubeIndices.size > 1) {
+                    HorizontalDivider(
+                        color = StudioColors.Border
+                    )
+
+                    Text(
+                        "Выбрана группа из ${selectedCubeIndices.size} кубов",
+                        color = StudioColors.AccentHover,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+
+                    InspectorHint(
+                        "Параметры ниже относятся только к активному кубу. Групповое перемещение и вращение будут доступны через общий манипулятор."
+                    )
                 }
 
                 if (selectedCube != null && selectedCubeIndex != null) {
