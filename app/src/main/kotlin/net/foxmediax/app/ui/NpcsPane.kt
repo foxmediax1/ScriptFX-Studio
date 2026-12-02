@@ -480,7 +480,7 @@ fun NpcsPane(projectRoot: File) {
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    NpcModelViewport(
+                    NpcModelWorkspace(
                         geometry = previewState.geometry,
                         textureFile = resolveNpcTextureFile(
                             textureReference = definition.texture,
