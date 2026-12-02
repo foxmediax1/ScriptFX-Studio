@@ -1,8 +1,10 @@
+
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -18,9 +20,15 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlinx.coroutines.CancellationException
@@ -29,6 +37,8 @@ import kotlinx.coroutines.withContext
 import net.foxmediax.app.npc.GeckoGeometryLoader
 import net.foxmediax.app.npc.GeckoGeometryTransform
 import net.foxmediax.app.npc.GeckoUvMapper
+import net.foxmediax.app.npc.NpcViewportGeometry
+import net.foxmediax.app.npc.PngTextureHeader
 import org.jetbrains.skia.Image
 import java.io.File
 import java.io.IOException
@@ -37,13 +47,6 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import net.foxmediax.app.npc.PngTextureHeader
-import net.foxmediax.app.npc.NpcViewportGeometry
 import kotlin.math.sqrt
 
 private const val MAX_TEXTURE_FILE_BYTES = 64L * 1024L * 1024L
@@ -81,6 +84,16 @@ private data class TexturePreviewState(
     val isError: Boolean = false
 )
 
+/**
+ * Асинхронно загружает PNG-текстуру.
+ *
+ * До декодирования проверяет:
+ * - существование файла;
+ * - размер файла;
+ * - сигнатуру PNG;
+ * - размеры изображения;
+ * - максимальное количество пикселей.
+ */
 @Composable
 private fun rememberTexturePreviewState(
     textureFile: File?
@@ -146,7 +159,7 @@ private fun rememberTexturePreviewState(
                     )
                 }
 
-                // Проверяем сигнатуру и размеры до декодирования.
+                // Проверяем заголовок и размеры до декодирования.
                 val dimensions = PngTextureHeader.read(bytes)
 
                 val decoded = Image.makeFromEncoded(bytes)
@@ -189,6 +202,7 @@ private data class ProjectedVertex(
 )
 
 private data class RenderTriangle(
+    val boneName: String,
     val points: List<ProjectedVertex>,
     val uvPoints: List<Offset>,
     val depth: Float,
@@ -202,6 +216,10 @@ private data class FaceSpec(
     val indices: IntArray
 )
 
+/**
+ * Индексы вершин соответствуют порядку,
+ * используемому GeckoGeometryTransform.
+ */
 private val FACE_SPECS = listOf(
     FaceSpec(
         GeckoUvMapper.Face.NORTH,
@@ -233,7 +251,9 @@ private val FACE_SPECS = listOf(
 fun NpcModelViewport(
     geometry: GeckoGeometryLoader.Geometry?,
     textureFile: File? = null,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectedBoneName: String? = null,
+    onBoneSelected: (String?) -> Unit = {}
 ) {
     var yaw by remember {
         mutableFloatStateOf(-35f)
@@ -245,6 +265,10 @@ fun NpcModelViewport(
 
     var zoom by remember {
         mutableFloatStateOf(1f)
+    }
+
+    var viewportSize by remember {
+        mutableStateOf(IntSize.Zero)
     }
 
     val transformedCubes = remember(geometry) {
@@ -267,6 +291,14 @@ fun NpcModelViewport(
             }
         }
     }
+
+    // Актуальные значения для pointerInput без пересоздания
+    // обработчиков при каждом движении мыши.
+    val latestYaw = rememberUpdatedState(yaw)
+    val latestPitch = rememberUpdatedState(pitch)
+    val latestZoom = rememberUpdatedState(zoom)
+    val latestCubes = rememberUpdatedState(transformedCubes)
+    val latestSelectionCallback = rememberUpdatedState(onBoneSelected)
 
     val textureState = rememberTexturePreviewState(textureFile)
 
@@ -306,6 +338,9 @@ fun NpcModelViewport(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onSizeChanged {
+                        viewportSize = it
+                    }
                     .pointerInput(geometry) {
                         detectDragGestures { change, drag ->
                             change.consume()
@@ -317,6 +352,21 @@ fun NpcModelViewport(
                                     ).coerceIn(-89f, 89f)
                         }
                     }
+                    .pointerInput(geometry, viewportSize) {
+                        detectTapGestures { tap ->
+                            val boneName = pickBoneAtScreenPoint(
+                                cubes = latestCubes.value,
+                                point = tap,
+                                viewportWidth = viewportSize.width.toFloat(),
+                                viewportHeight = viewportSize.height.toFloat(),
+                                yaw = latestYaw.value,
+                                pitch = latestPitch.value,
+                                zoom = latestZoom.value
+                            )
+
+                            latestSelectionCallback.value(boneName)
+                        }
+                    }
             ) {
                 drawModelViewport(
                     cubes = transformedCubes,
@@ -325,7 +375,8 @@ fun NpcModelViewport(
                     textureHeight = geometry?.description?.textureHeight ?: 64,
                     yaw = yaw,
                     pitch = pitch,
-                    zoom = zoom
+                    zoom = zoom,
+                    selectedBoneName = selectedBoneName
                 )
             }
 
@@ -408,7 +459,7 @@ fun NpcModelViewport(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "ЛКМ + движение — вращение",
+                "ЛКМ + движение — вращение · Щелчок — выбор кости",
                 color = StudioColors.TextMuted,
                 style = MaterialTheme.typography.labelSmall
             )
@@ -426,6 +477,10 @@ fun NpcModelViewport(
     }
 }
 
+/**
+ * Создаёт проекцию модели, определяет видимые грани,
+ * строит треугольники и передаёт их в рендерер.
+ */
 private fun DrawScope.drawModelViewport(
     cubes: List<RenderCube>,
     texture: ImageBitmap?,
@@ -433,7 +488,8 @@ private fun DrawScope.drawModelViewport(
     textureHeight: Int,
     yaw: Float,
     pitch: Float,
-    zoom: Float
+    zoom: Float,
+    selectedBoneName: String?
 ) {
     val width = size.width
     val height = size.height
@@ -539,7 +595,7 @@ private fun DrawScope.drawModelViewport(
                 projected[it]
             }
 
-            // Отбрасываем невидимую сторону грани.
+            // Отбрасываем невидимые стороны граней.
             val facingVertices = points.map {
                 NpcViewportGeometry.ScreenVertex(
                     x = it.x,
@@ -595,6 +651,7 @@ private fun DrawScope.drawModelViewport(
                 }
 
                 triangles += RenderTriangle(
+                    boneName = cube.boneName,
                     points = trianglePoints,
                     uvPoints = triangleUvs,
                     depth = depth,
@@ -620,8 +677,7 @@ private fun DrawScope.drawModelViewport(
                 overlapFirstEdge = false
             )
 
-            // Второй треугольник перекрывает внутреннюю
-            // диагональ на небольшую величину.
+            // Второй треугольник перекрывает внутреннюю диагональ.
             addTriangle(
                 triangle = secondTriangle,
                 outlineIndices = listOf(
@@ -633,13 +689,14 @@ private fun DrawScope.drawModelViewport(
         }
     }
 
-    // Сначала дальние треугольники, затем ближние.
+    // Дальние треугольники рисуются первыми.
     triangles
         .sortedBy { it.depth }
         .forEach { triangle ->
             drawRenderTriangle(
                 triangle = triangle,
-                texture = texture
+                texture = texture,
+                isSelected = triangle.boneName == selectedBoneName
             )
         }
 
@@ -686,9 +743,156 @@ private fun projectVertex(
     )
 }
 
+/**
+ * Определяет кость под указателем мыши.
+ *
+ * Для производительности сначала проверяет ограничивающий
+ * прямоугольник грани, затем проверяет попадание в треугольники.
+ */
+private fun pickBoneAtScreenPoint(
+    cubes: List<RenderCube>,
+    point: Offset,
+    viewportWidth: Float,
+    viewportHeight: Float,
+    yaw: Float,
+    pitch: Float,
+    zoom: Float
+): String? {
+    if (
+        viewportWidth <= 0f ||
+        viewportHeight <= 0f ||
+        cubes.isEmpty()
+    ) {
+        return null
+    }
+
+    val allVertices = cubes.flatMap {
+        it.vertices
+    }
+
+    if (allVertices.isEmpty()) {
+        return null
+    }
+
+    val minX = allVertices.minOf { it.x }
+    val minY = allVertices.minOf { it.y }
+    val minZ = allVertices.minOf { it.z }
+
+    val maxX = allVertices.maxOf { it.x }
+    val maxY = allVertices.maxOf { it.y }
+    val maxZ = allVertices.maxOf { it.z }
+
+    val centerX = (minX + maxX) * 0.5f
+    val centerY = (minY + maxY) * 0.5f
+    val centerZ = (minZ + maxZ) * 0.5f
+
+    val extent = max(
+        maxX - minX,
+        max(
+            maxY - minY,
+            maxZ - minZ
+        )
+    ).coerceAtLeast(1f)
+
+    val scale = min(
+        viewportWidth,
+        viewportHeight
+    ) * 0.62f / extent * zoom
+
+    val cameraDistance = extent * 4.5f
+
+    val yawRadians = Math.toRadians(
+        yaw.toDouble()
+    ).toFloat()
+
+    val pitchRadians = Math.toRadians(
+        pitch.toDouble()
+    ).toFloat()
+
+    val candidates = mutableListOf<NpcViewportGeometry.PickTriangle>()
+
+    cubes.forEach cubeLoop@ { cube ->
+        if (cube.vertices.size != 8) {
+            return@cubeLoop
+        }
+
+        val projected = cube.vertices.map { vertex ->
+            projectVertex(
+                vertex = vertex,
+                centerX = centerX,
+                centerY = centerY,
+                centerZ = centerZ,
+                yaw = yawRadians,
+                pitch = pitchRadians,
+                scale = scale,
+                cameraDistance = cameraDistance,
+                screenCenterX = viewportWidth * 0.5f,
+                screenCenterY = viewportHeight * 0.56f
+            )
+        }
+
+        FACE_SPECS.forEach faceLoop@ { spec ->
+            val points = spec.indices.map {
+                projected[it]
+            }
+
+            val faceVertices = points.map {
+                NpcViewportGeometry.ScreenVertex(
+                    x = it.x,
+                    y = it.y,
+                    depth = it.depth
+                )
+            }
+
+            if (!NpcViewportGeometry.isFrontFacing(faceVertices)) {
+                return@faceLoop
+            }
+
+            // Отсекаем грани, далеко расположенные от указателя.
+            val boundsMinX = points.minOf { it.x } - 1f
+            val boundsMaxX = points.maxOf { it.x } + 1f
+            val boundsMinY = points.minOf { it.y } - 1f
+            val boundsMaxY = points.maxOf { it.y } + 1f
+
+            if (
+                point.x < boundsMinX ||
+                point.x > boundsMaxX ||
+                point.y < boundsMinY ||
+                point.y > boundsMaxY
+            ) {
+                return@faceLoop
+            }
+
+            NpcViewportGeometry.QUAD_TRIANGLES.forEach { triangle ->
+                val indices = triangle.indices()
+
+                candidates += NpcViewportGeometry.PickTriangle(
+                    boneName = cube.boneName,
+                    first = faceVertices[indices[0]],
+                    second = faceVertices[indices[1]],
+                    third = faceVertices[indices[2]]
+                )
+            }
+        }
+    }
+
+    return NpcViewportGeometry.pickBoneAt(
+        triangles = candidates,
+        x = point.x,
+        y = point.y
+    )
+}
+
+/**
+ * Рисует треугольник текстуры либо цветную заглушку.
+ *
+ * Для выбранной кости добавляет полупрозрачную заливку
+ * и более яркий контур.
+ */
 private fun DrawScope.drawRenderTriangle(
     triangle: RenderTriangle,
-    texture: ImageBitmap?
+    texture: ImageBitmap?,
+    isSelected: Boolean
 ) {
     if (triangle.points.size != 3) {
         return
@@ -724,21 +928,9 @@ private fun DrawScope.drawRenderTriangle(
         )
 
         val path = Path().apply {
-            moveTo(
-                screenPoints[0].x,
-                screenPoints[0].y
-            )
-
-            lineTo(
-                screenPoints[1].x,
-                screenPoints[1].y
-            )
-
-            lineTo(
-                screenPoints[2].x,
-                screenPoints[2].y
-            )
-
+            moveTo(screenPoints[0].x, screenPoints[0].y)
+            lineTo(screenPoints[1].x, screenPoints[1].y)
+            lineTo(screenPoints[2].x, screenPoints[2].y)
             close()
         }
 
@@ -748,18 +940,48 @@ private fun DrawScope.drawRenderTriangle(
         )
     }
 
+    // Подсветка выбранной кости.
+    if (isSelected) {
+        val selectionPath = Path().apply {
+            moveTo(screenPoints[0].x, screenPoints[0].y)
+            lineTo(screenPoints[1].x, screenPoints[1].y)
+            lineTo(screenPoints[2].x, screenPoints[2].y)
+            close()
+        }
+
+        drawPath(
+            path = selectionPath,
+            color = Color(0x443C8DFF)
+        )
+    }
+
+    val outlineColor = if (isSelected) {
+        Color(0xFFC7A5FF)
+    } else {
+        Color(0xFF302B45)
+    }
+
+    val outlineWidth = if (isSelected) {
+        2.2f
+    } else {
+        1f
+    }
+
     // Внутренние диагонали не рисуем.
-    // Каждый треугольник отвечает только за две внешние стороны.
     triangle.outlineEdges.forEach { (start, end) ->
         drawLine(
-            color = Color(0xFF302B45),
+            color = outlineColor,
             start = Offset(start.x, start.y),
             end = Offset(end.x, end.y),
-            strokeWidth = 1f
+            strokeWidth = outlineWidth
         )
     }
 }
 
+/**
+ * Отрисовывает текстурированный треугольник
+ * с аффинным преобразованием UV-координат.
+ */
 private fun DrawScope.drawTexturedTriangle(
     texture: ImageBitmap,
     source0: Offset,
@@ -844,12 +1066,8 @@ private fun DrawScope.drawTexturedTriangle(
 /**
  * Создаёт область отсечения треугольника.
  *
- * При overlapFirstEdge расширяет только первую сторону
- * треугольника. В нашем случае это внутренняя диагональ
- * четырёхугольника, а не внешняя граница грани.
- *
- * Благодаря этому между двумя текстурированными
- * треугольниками не образуется тонкая пустая линия.
+ * При overlapFirstEdge расширяет только внутреннюю
+ * диагональ четырёхугольника.
  */
 private fun createTriangleClipPath(
     target0: Offset,
@@ -882,7 +1100,6 @@ private fun createTriangleClipPath(
         }
     }
 
-    // Перпендикуляр к первой стороне.
     var normalX = -edgeY / edgeLength
     var normalY = edgeX / edgeLength
 
@@ -892,7 +1109,6 @@ private fun createTriangleClipPath(
     val centroidX = (target0.x + target1.x + target2.x) / 3f
     val centroidY = (target0.y + target1.y + target2.y) / 3f
 
-    // Направляем нормаль наружу от треугольника.
     val direction = (
             normalX * (centroidX - midpointX) +
                     normalY * (centroidY - midpointY)
@@ -903,7 +1119,6 @@ private fun createTriangleClipPath(
         normalY = -normalY
     }
 
-    // Перекрываем диагональ менее чем на один пиксель.
     val overlap = 0.75f
 
     val extended0 = Offset(
@@ -917,40 +1132,17 @@ private fun createTriangleClipPath(
     )
 
     return Path().apply {
-        moveTo(
-            extended0.x,
-            extended0.y
-        )
-
-        lineTo(
-            extended1.x,
-            extended1.y
-        )
-
-        lineTo(
-            target1.x,
-            target1.y
-        )
-
-        lineTo(
-            target2.x,
-            target2.y
-        )
-
-        lineTo(
-            target0.x,
-            target0.y
-        )
-
+        moveTo(extended0.x, extended0.y)
+        lineTo(extended1.x, extended1.y)
+        lineTo(target1.x, target1.y)
+        lineTo(target2.x, target2.y)
+        lineTo(target0.x, target0.y)
         close()
     }
 }
 
 /**
  * Затемняет RGB-каналы текстуры, сохраняя исходный alpha.
- *
- * Благодаря этому прозрачные участки PNG остаются
- * прозрачными и продолжают показывать фон и задние грани.
  */
 private fun createTextureShadeFilter(
     shade: Float
