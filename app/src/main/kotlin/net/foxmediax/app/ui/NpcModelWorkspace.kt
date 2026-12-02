@@ -33,6 +33,7 @@ import net.foxmediax.app.npc.GeckoGeometryEditor
 import net.foxmediax.app.npc.GeckoGeometryGroupEditor
 import net.foxmediax.app.npc.GeckoGeometryHistory
 import net.foxmediax.app.npc.GeckoGeometryLoader
+import net.foxmediax.app.npc.GeckoGeometryUvEditor
 import java.io.File
 
 @Composable
@@ -288,6 +289,29 @@ fun NpcModelWorkspace(
         )
     }
 
+    /**
+     * Обновляет UV выбранного куба.
+     *
+     * Изменение проходит через общую историю,
+     * поэтому поддерживаются Undo и Redo.
+     */
+    fun updateCubeUv(
+        boneName: String,
+        cubeIndex: Int,
+        uv: GeckoGeometryLoader.CubeUv
+    ) {
+        val current = editableGeometry ?: return
+
+        commitGeometry(
+            GeckoGeometryUvEditor.updateCubeUv(
+                geometry = current,
+                boneName = boneName,
+                cubeIndex = cubeIndex,
+                uv = uv
+            )
+        )
+    }
+
     fun updateCube(
         boneName: String,
         cubeIndex: Int,
@@ -316,8 +340,8 @@ fun NpcModelWorkspace(
     /**
      * Восстанавливает параметры исходного куба по sourceIndex.
      *
-     * Нельзя использовать текущий индекс списка:
-     * после удаления соседних кубов позиции сдвигаются.
+     * Восстанавливаются геометрические параметры и UV.
+     * Позиция куба в списке может отличаться от исходной.
      */
     fun restoreCube(
         boneName: String,
@@ -344,18 +368,25 @@ fun NpcModelWorkspace(
             it.sourceIndex == sourceIndex
         } ?: return
 
-        commitGeometry(
-            GeckoGeometryEditor.updateCube(
-                geometry = current,
-                boneName = boneName,
-                cubeIndex = cubeIndex,
-                origin = originalCube.origin,
-                size = originalCube.size,
-                pivot = originalCube.pivot,
-                rotation = originalCube.rotation,
-                inflate = originalCube.inflate
-            )
+        val restored = GeckoGeometryEditor.updateCube(
+            geometry = current,
+            boneName = boneName,
+            cubeIndex = cubeIndex,
+            origin = originalCube.origin,
+            size = originalCube.size,
+            pivot = originalCube.pivot,
+            rotation = originalCube.rotation,
+            inflate = originalCube.inflate
         )
+
+        val restoredWithUv = GeckoGeometryUvEditor.updateCubeUv(
+            geometry = restored,
+            boneName = boneName,
+            cubeIndex = cubeIndex,
+            uv = originalCube.uv
+        )
+
+        commitGeometry(restoredWithUv)
     }
 
     /**
@@ -872,6 +903,7 @@ fun NpcModelWorkspace(
                 onUpdateTransform = ::updateBoneTransform,
                 onRestoreTransform = ::restoreBoneTransform,
                 onUpdateCube = ::updateCube,
+                onUpdateCubeUv = ::updateCubeUv,
                 onRestoreCube = ::restoreCube,
                 modifier = Modifier
                     .width(310.dp)
@@ -963,6 +995,7 @@ fun NpcBoneInspector(
         Float?
     ) -> Unit,
     onRestoreCube: (String, Int) -> Unit,
+    onUpdateCubeUv: (String, Int, GeckoGeometryLoader.CubeUv) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val selectedBone = remember(
@@ -1005,6 +1038,9 @@ fun NpcBoneInspector(
     val hasCubeChanges = selectedCube != null &&
             originalCube != null &&
             selectedCube != originalCube
+
+    val textureWidth = geometry?.description?.textureWidth ?: 64
+    val textureHeight = geometry?.description?.textureHeight ?: 64
 
     val selectedCount = selectedCubeIndices.size
     val totalCubeCount = selectedBone?.cubes?.size ?: 0
@@ -1277,7 +1313,10 @@ fun NpcBoneInspector(
                         originalCube = originalCube,
                         inheritedInflate = selectedBone.inflate,
                         hasChanges = hasCubeChanges,
+                        textureWidth = textureWidth,
+                        textureHeight = textureHeight,
                         onUpdate = onUpdateCube,
+                        onUpdateUv = onUpdateCubeUv,
                         onRestore = onRestoreCube
                     )
                 }
@@ -1319,6 +1358,9 @@ private fun CubeInspector(
     originalCube: GeckoGeometryLoader.Cube?,
     inheritedInflate: Float,
     hasChanges: Boolean,
+    textureWidth: Int,
+    textureHeight: Int,
+    onUpdateUv: (String, Int, GeckoGeometryLoader.CubeUv) -> Unit,
     onUpdate: (
         String,
         Int,
@@ -1455,6 +1497,19 @@ private fun CubeInspector(
             Text("Наследовать Inflate кости")
         }
     }
+
+    CubeUvInspector(
+        uv = cube.uv,
+        textureWidth = textureWidth,
+        textureHeight = textureHeight,
+        onApply = { updatedUv ->
+            onUpdateUv(
+                boneName,
+                cubeIndex,
+                updatedUv
+            )
+        }
+    )
 
     OutlinedButton(
         onClick = {
