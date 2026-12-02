@@ -10,7 +10,7 @@ import kotlin.math.sin
 object GeckoGeometryTransform {
 
     /**
-     * Куб после применения всех трансформаций его кости
+     * Куб после применения трансформаций его кости
      * и собственной трансформации куба.
      *
      * Порядок вершин:
@@ -25,7 +25,11 @@ object GeckoGeometryTransform {
      */
     data class TransformedCube(
         val boneName: String,
-        val vertices: List<Vec3>
+        val vertices: List<Vec3>,
+        val pivot: Vec3,
+        val axisX: Vec3,
+        val axisY: Vec3,
+        val axisZ: Vec3
     )
 
     /**
@@ -37,6 +41,10 @@ object GeckoGeometryTransform {
      * - rotation и pivot куба;
      * - центр куба как pivot по умолчанию;
      * - наследование inflate от кости.
+     *
+     * Оси манипулятора возвращаются в системе координат
+     * родительской кости. Именно в этой системе задаются
+     * Origin и Rotation куба в GeckoLib JSON.
      */
     fun transform(geometry: Geometry): List<TransformedCube> {
         if (geometry.bones.isEmpty()) {
@@ -50,7 +58,6 @@ object GeckoGeometryTransform {
         }
 
         val worldMatrices = mutableMapOf<String, Matrix4>()
-        val resolving = mutableSetOf<String>()
 
         fun worldMatrix(bone: Bone): Matrix4 {
             worldMatrices[bone.name]?.let {
@@ -159,7 +166,20 @@ object GeckoGeometryTransform {
 
         return TransformedCube(
             boneName = boneName,
-            vertices = localVertices.map(completeMatrix::transformPoint)
+            vertices = localVertices.map(completeMatrix::transformPoint),
+            pivot = boneMatrix.transformPoint(cubePivot),
+
+            // Origin и Rotation куба задаются относительно
+            // координат родительской кости.
+            axisX = boneMatrix.transformDirection(
+                Vec3(1f, 0f, 0f)
+            ),
+            axisY = boneMatrix.transformDirection(
+                Vec3(0f, 1f, 0f)
+            ),
+            axisZ = boneMatrix.transformDirection(
+                Vec3(0f, 0f, 1f)
+            )
         )
     }
 
@@ -230,6 +250,30 @@ object GeckoGeometryTransform {
                 x = (transformedX / divisor).toFloat(),
                 y = (transformedY / divisor).toFloat(),
                 z = (transformedZ / divisor).toFloat()
+            )
+        }
+
+        fun transformDirection(direction: Vec3): Vec3 {
+            val x = direction.x.toDouble()
+            val y = direction.y.toDouble()
+            val z = direction.z.toDouble()
+
+            return Vec3(
+                x = (
+                        values[0] * x +
+                                values[1] * y +
+                                values[2] * z
+                        ).toFloat(),
+                y = (
+                        values[4] * x +
+                                values[5] * y +
+                                values[6] * z
+                        ).toFloat(),
+                z = (
+                        values[8] * x +
+                                values[9] * y +
+                                values[10] * z
+                        ).toFloat()
             )
         }
 
