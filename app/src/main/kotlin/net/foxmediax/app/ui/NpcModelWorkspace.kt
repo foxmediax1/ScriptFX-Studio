@@ -27,14 +27,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.foxmediax.app.npc.GeckoGeometryCubeStructureEditor
 import net.foxmediax.app.npc.GeckoGeometryCubeStructureExporter
 import net.foxmediax.app.npc.GeckoGeometryEditor
-import net.foxmediax.app.npc.GeckoGeometryExporter
 import net.foxmediax.app.npc.GeckoGeometryGroupEditor
 import net.foxmediax.app.npc.GeckoGeometryHistory
 import net.foxmediax.app.npc.GeckoGeometryLoader
 import java.io.File
-import kotlin.math.abs
 
 @Composable
 fun NpcModelWorkspace(
@@ -181,6 +180,55 @@ fun NpcModelWorkspace(
         selectedCubeIndices = emptySet()
     }
 
+    /**
+     * Проверяет выделение после изменения структуры.
+     *
+     * Если активный куб был удалён операцией Undo/Redo,
+     * выбирается ближайший доступный индекс.
+     */
+    fun reconcileCubeSelection(
+        geometry: GeckoGeometryLoader.Geometry
+    ) {
+        val boneName = selectedBoneName ?: return
+
+        val bone = geometry.bones.firstOrNull {
+            it.name == boneName
+        }
+
+        if (bone == null) {
+            clearModelSelection()
+            return
+        }
+
+        val validSelection = selectedCubeIndices
+            .filter { it in bone.cubes.indices }
+            .toSet()
+
+        val validActiveIndex = selectedCubeIndex
+            ?.takeIf { it in bone.cubes.indices }
+
+        val fallbackActiveIndex = if (bone.cubes.isNotEmpty()) {
+            selectedCubeIndex?.coerceIn(
+                0,
+                bone.cubes.lastIndex
+            )
+        } else {
+            null
+        }
+
+        val activeIndex = validActiveIndex
+            ?: validSelection.maxOrNull()
+            ?: fallbackActiveIndex
+
+        selectedCubeIndex = activeIndex
+
+        selectedCubeIndices = if (activeIndex == null) {
+            validSelection
+        } else {
+            validSelection + activeIndex
+        }
+    }
+
     fun commitGeometry(
         updatedGeometry: GeckoGeometryLoader.Geometry,
         mergeKey: String? = null
@@ -265,6 +313,12 @@ fun NpcModelWorkspace(
         )
     }
 
+    /**
+     * Восстанавливает параметры исходного куба по sourceIndex.
+     *
+     * Нельзя использовать текущий индекс списка:
+     * после удаления соседних кубов позиции сдвигаются.
+     */
     fun restoreCube(
         boneName: String,
         cubeIndex: Int
@@ -272,14 +326,214 @@ fun NpcModelWorkspace(
         val current = editableGeometry ?: return
         val original = originalGeometryState ?: return
 
+        val currentBone = current.bones.firstOrNull {
+            it.name == boneName
+        } ?: return
+
+        val currentCube = currentBone.cubes.getOrNull(cubeIndex)
+            ?: return
+
+        val sourceIndex = currentCube.sourceIndex
+            ?: return
+
+        val originalBone = original.bones.firstOrNull {
+            it.name == boneName
+        } ?: return
+
+        val originalCube = originalBone.cubes.firstOrNull {
+            it.sourceIndex == sourceIndex
+        } ?: return
+
         commitGeometry(
-            GeckoGeometryEditor.restoreCube(
+            GeckoGeometryEditor.updateCube(
                 geometry = current,
-                originalGeometry = original,
+                boneName = boneName,
+                cubeIndex = cubeIndex,
+                origin = originalCube.origin,
+                size = originalCube.size,
+                pivot = originalCube.pivot,
+                rotation = originalCube.rotation,
+                inflate = originalCube.inflate
+            )
+        )
+    }
+
+    /**
+     * Добавляет новый куб рядом с активным.
+     *
+     * Если куб не выбран, новый создаётся около Pivot кости.
+     */
+    fun addModelCube() {
+        if (isSavingModel) {
+            return
+        }
+
+        val current = editableGeometry ?: return
+        val boneName = selectedBoneName ?: return
+
+        val bone = current.bones.firstOrNull {
+            it.name == boneName
+        } ?: return
+
+        try {
+            val referenceCube = selectedCubeIndex
+                ?.let { bone.cubes.getOrNull(it) }
+
+            val origin = if (referenceCube != null) {
+                GeckoGeometryLoader.Vec3(
+                    x = referenceCube.origin.x +
+                            maxOf(referenceCube.size.x, 1f) + 1f,
+                    y = referenceCube.origin.y,
+                    z = referenceCube.origin.z
+                )
+            } else {
+                GeckoGeometryLoader.Vec3(
+                    x = bone.pivot.x - 0.5f,
+                    y = bone.pivot.y - 0.5f,
+                    z = bone.pivot.z - 0.5f
+                )
+            }
+
+            val updated = GeckoGeometryCubeStructureEditor.addCube(
+                geometry = current,
+                boneName = boneName,
+                origin = origin,
+                size = GeckoGeometryLoader.Vec3(
+                    1f,
+                    1f,
+                    1f
+                )
+            )
+
+            val newIndex = updated.bones
+                .first { it.name == boneName }
+                .cubes
+                .lastIndex
+
+            commitGeometry(updated)
+            selectSingleCube(newIndex)
+        } catch (error: Exception) {
+            saveMessage = error.message
+                ?: "Не удалось добавить куб."
+
+            saveError = true
+        }
+    }
+
+    /**
+     * Дублирует активный куб.
+     *
+     * Дубликат получает sourceIndex = null.
+     * Для удобства он смещается по X, чтобы не совпадать
+     * полностью с исходным кубом.
+     */
+    fun duplicateModelCube() {
+        if (isSavingModel) {
+            return
+        }
+
+        val current = editableGeometry ?: return
+        val boneName = selectedBoneName ?: return
+        val cubeIndex = selectedCubeIndex ?: return
+
+        val bone = current.bones.firstOrNull {
+            it.name == boneName
+        } ?: return
+
+        val sourceCube = bone.cubes.getOrNull(cubeIndex)
+            ?: return
+
+        try {
+            val duplicatedGeometry =
+                GeckoGeometryCubeStructureEditor.duplicateCube(
+                    geometry = current,
+                    boneName = boneName,
+                    cubeIndex = cubeIndex
+                )
+
+            val duplicateIndex = duplicatedGeometry.bones
+                .first { it.name == boneName }
+                .cubes
+                .lastIndex
+
+            val offset = maxOf(sourceCube.size.x, 1f) + 1f
+
+            val shiftedGeometry = runCatching {
+                GeckoGeometryEditor.updateCube(
+                    geometry = duplicatedGeometry,
+                    boneName = boneName,
+                    cubeIndex = duplicateIndex,
+                    origin = GeckoGeometryLoader.Vec3(
+                        x = sourceCube.origin.x + offset,
+                        y = sourceCube.origin.y,
+                        z = sourceCube.origin.z
+                    ),
+                    size = sourceCube.size,
+                    pivot = sourceCube.pivot?.let {
+                        it.copy(
+                            x = it.x + offset
+                        )
+                    },
+                    rotation = sourceCube.rotation,
+                    inflate = sourceCube.inflate
+                )
+            }.getOrElse {
+                duplicatedGeometry
+            }
+
+            commitGeometry(shiftedGeometry)
+            selectSingleCube(duplicateIndex)
+        } catch (error: Exception) {
+            saveMessage = error.message
+                ?: "Не удалось дублировать куб."
+
+            saveError = true
+        }
+    }
+
+    /**
+     * Удаляет активный куб.
+     *
+     * После удаления выбирается куб на той же позиции,
+     * а если его больше нет — предыдущий последний куб.
+     */
+    fun removeModelCube() {
+        if (isSavingModel) {
+            return
+        }
+
+        val current = editableGeometry ?: return
+        val boneName = selectedBoneName ?: return
+        val cubeIndex = selectedCubeIndex ?: return
+
+        try {
+            val updated = GeckoGeometryCubeStructureEditor.removeCube(
+                geometry = current,
                 boneName = boneName,
                 cubeIndex = cubeIndex
             )
-        )
+
+            val updatedBone = updated.bones.first {
+                it.name == boneName
+            }
+
+            val nextIndex = if (updatedBone.cubes.isEmpty()) {
+                null
+            } else {
+                minOf(
+                    cubeIndex,
+                    updatedBone.cubes.lastIndex
+                )
+            }
+
+            commitGeometry(updated)
+            selectSingleCube(nextIndex)
+        } catch (error: Exception) {
+            saveMessage = error.message
+                ?: "Не удалось удалить куб."
+
+            saveError = true
+        }
     }
 
     /**
@@ -381,6 +635,7 @@ fun NpcModelWorkspace(
             ?: return
 
         editableGeometry = restored
+        reconcileCubeSelection(restored)
         historyRevision++
 
         saveMessage = null
@@ -398,12 +653,19 @@ fun NpcModelWorkspace(
             ?: return
 
         editableGeometry = restored
+        reconcileCubeSelection(restored)
         historyRevision++
 
         saveMessage = null
         saveError = false
     }
 
+    /**
+     * Сохраняет модель, а затем заново загружает её из JSON.
+     *
+     * Это важно для новых кубов: после сохранения они должны
+     * получить sourceIndex из реального JSON-файла.
+     */
     fun saveGeometry() {
         val sourceFile = modelFile ?: return
         val original = originalGeometryState ?: return
@@ -419,15 +681,37 @@ fun NpcModelWorkspace(
 
         coroutineScope.launch {
             try {
-                val savedFile = withContext(Dispatchers.IO) {
-                    GeckoGeometryCubeStructureExporter.save(
+                val saveResult = withContext(Dispatchers.IO) {
+                    val savedFile = GeckoGeometryCubeStructureExporter.save(
                         sourceFile = sourceFile,
                         originalGeometry = original,
                         updatedGeometry = updated
                     )
+
+                    val reloadedGeometry = GeckoGeometryLoader
+                        .load(savedFile)
+                        .geometries
+                        .firstOrNull {
+                            it.description.identifier ==
+                                    updated.description.identifier
+                        }
+                        ?: throw IllegalStateException(
+                            "После сохранения геометрия не найдена в JSON."
+                        )
+
+                    savedFile to reloadedGeometry
                 }
 
-                originalGeometryState = updated
+                val savedFile = saveResult.first
+                val savedGeometry = saveResult.second
+
+                originalGeometryState = savedGeometry
+                editableGeometry = savedGeometry
+
+                history.clear()
+                historyRevision++
+
+                reconcileCubeSelection(savedGeometry)
 
                 saveMessage = "Модель сохранена: ${savedFile.name}"
                 saveError = false
@@ -445,6 +729,30 @@ fun NpcModelWorkspace(
             }
         }
     }
+
+    val structureBone = editableGeometry
+        ?.bones
+        ?.firstOrNull {
+            it.name == selectedBoneName
+        }
+
+    val hasActiveCube = selectedCubeIndex
+        ?.let { index ->
+            structureBone?.cubes?.indices?.contains(index) == true
+        } == true
+
+    val canAddCube = structureBone != null &&
+            (editableGeometry?.cubeCount ?: 0) <
+            GeckoGeometryLoader.MAX_CUBES &&
+            !isSavingModel
+
+    val canDuplicateCube = hasActiveCube &&
+            (editableGeometry?.cubeCount ?: 0) <
+            GeckoGeometryLoader.MAX_CUBES &&
+            !isSavingModel
+
+    val canRemoveCube = hasActiveCube &&
+            !isSavingModel
 
     Column(
         modifier = modifier
@@ -570,6 +878,61 @@ fun NpcModelWorkspace(
                     .fillMaxHeight()
             )
         }
+
+        HorizontalDivider(
+            color = StudioColors.Border
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = 8.dp,
+                    vertical = 6.dp
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    "Структура кубов",
+                    color = StudioColors.Text,
+                    style = MaterialTheme.typography.labelLarge
+                )
+
+                Text(
+                    structureBone?.let {
+                        "Кость: ${it.name} · Кубов: ${it.cubes.size}"
+                    } ?: "Выбери кость для редактирования кубов.",
+                    color = StudioColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            Button(
+                onClick = ::addModelCube,
+                enabled = canAddCube
+            ) {
+                Text("Добавить куб")
+            }
+
+            OutlinedButton(
+                onClick = ::duplicateModelCube,
+                enabled = canDuplicateCube
+            ) {
+                Text("Дублировать")
+            }
+
+            OutlinedButton(
+                onClick = ::removeModelCube,
+                enabled = canRemoveCube
+            ) {
+                Text("Удалить")
+            }
+        }
     }
 }
 
@@ -624,9 +987,13 @@ fun NpcBoneInspector(
         ?.cubes
         ?.getOrNull(selectedCubeIndex ?: -1)
 
-    val originalCube = originalBone
-        ?.cubes
-        ?.getOrNull(selectedCubeIndex ?: -1)
+    val originalCube = selectedCube
+        ?.sourceIndex
+        ?.let { sourceIndex ->
+            originalBone?.cubes?.firstOrNull {
+                it.sourceIndex == sourceIndex
+            }
+        }
 
     val hasTransformChanges = selectedBone != null &&
             originalBone != null &&
