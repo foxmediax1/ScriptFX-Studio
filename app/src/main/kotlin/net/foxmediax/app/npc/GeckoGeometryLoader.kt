@@ -342,6 +342,7 @@ object GeckoGeometryLoader {
                 element = cubeElement,
                 geometryIdentifier = geometryIdentifier,
                 boneName = name,
+                boneMirror = mirror,
                 index = cubeIndex
             )
         }
@@ -362,6 +363,7 @@ object GeckoGeometryLoader {
         element: JsonElement,
         geometryIdentifier: String,
         boneName: String,
+        boneMirror: Boolean,
         index: Int
     ): Cube {
         val obj = element.asObject("cube[$index]")
@@ -407,9 +409,11 @@ object GeckoGeometryLoader {
             "inflate куба '$boneName[$index]' выходит за допустимый диапазон."
         }
 
+        // Если у куба задан собственный mirror, он имеет приоритет.
+        // Иначе используется значение mirror родительской кости.
         val mirror = obj["mirror"]
             ?.booleanOrNull("cube[$index].mirror")
-            ?: false
+            ?: boneMirror
 
         val uvElement = obj["uv"]
             ?: throw IllegalArgumentException(
