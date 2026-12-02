@@ -11,12 +11,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.IOException
 
-/**
- * Parses GeckoLib / Minecraft Bedrock-style geometry JSON.
- *
- * This class intentionally has no Compose, Minecraft or rendering dependencies.
- * It produces a renderer-independent geometry model for the NPC viewport.
- */
 object GeckoGeometryLoader {
 
     private val json = Json {
@@ -31,6 +25,15 @@ object GeckoGeometryLoader {
 
     private const val MAX_NAME_LENGTH = 256
     private const val MAX_COORDINATE_ABS = 1_000_000f
+
+    private val UV_FACE_NAMES = setOf(
+        "north",
+        "south",
+        "east",
+        "west",
+        "up",
+        "down"
+    )
 
     data class Vec2(
         val x: Float,
@@ -63,7 +66,8 @@ object GeckoGeometryLoader {
 
     data class CubeFaceUv(
         val uv: Vec2,
-        val uvSize: Vec2
+        val uvSize: Vec2,
+        val uvRotation: Int = 0
     )
 
     data class CubeUv(
@@ -108,12 +112,6 @@ object GeckoGeometryLoader {
         val geometries: List<Geometry>
     )
 
-    /**
-     * Loads and parses geometry from a file.
-     *
-     * The file is size-checked before reading. The extension is not enforced,
-     * allowing imported assets with custom filenames.
-     */
     @Throws(IOException::class, IllegalArgumentException::class)
     fun load(file: File): Model {
         if (!file.exists()) {
@@ -134,13 +132,9 @@ object GeckoGeometryLoader {
             )
         }
 
-        val content = file.readText(Charsets.UTF_8)
-        return parse(content)
+        return parse(file.readText(Charsets.UTF_8))
     }
 
-    /**
-     * Parses a JSON string into a validated geometry model.
-     */
     fun parse(content: String): Model {
         require(content.isNotBlank()) {
             "JSON геометрии пуст."
@@ -271,9 +265,9 @@ object GeckoGeometryLoader {
 
         val bones = rawBones.mapIndexed { boneIndex, boneElement ->
             parseBone(
-                boneElement,
-                identifier,
-                boneIndex
+                element = boneElement,
+                geometryIdentifier = identifier,
+                index = boneIndex
             )
         }
 
@@ -423,8 +417,9 @@ object GeckoGeometryLoader {
             )
 
         val uv = parseUv(
-            uvElement,
-            "cube[$index].uv"
+            element = uvElement,
+            path = "cube[$index].uv",
+            cubeSize = size
         )
 
         return Cube(
@@ -440,7 +435,8 @@ object GeckoGeometryLoader {
 
     private fun parseUv(
         element: JsonElement,
-        path: String
+        path: String,
+        cubeSize: Vec3
     ): CubeUv {
         return when (element) {
             is JsonArray -> {
@@ -455,8 +451,18 @@ object GeckoGeometryLoader {
             }
 
             is JsonObject -> {
-                val faces = element.entries.associate { (faceName, faceElement) ->
-                    validateName(faceName, "$path.face")
+                val faces = linkedMapOf<String, CubeFaceUv>()
+
+                for ((rawFaceName, faceElement) in element) {
+                    val faceName = rawFaceName.lowercase()
+
+                    require(faceName in UV_FACE_NAMES) {
+                        "Неизвестная UV-грань '$rawFaceName' в $path."
+                    }
+
+                    require(faceName !in faces) {
+                        "UV-грань '$faceName' указана несколько раз."
+                    }
 
                     val face = faceElement.asObject(
                         "$path.$faceName"
@@ -470,13 +476,23 @@ object GeckoGeometryLoader {
 
                     val uvSize = face["uv_size"]?.vec2(
                         "$path.$faceName.uv_size"
-                    ) ?: throw IllegalArgumentException(
-                        "$path.$faceName не содержит uv_size."
+                    ) ?: defaultFaceUvSize(
+                        faceName,
+                        cubeSize
                     )
 
-                    faceName to CubeFaceUv(
+                    val uvRotation = face["uv_rotation"]
+                        ?.intOrNull("$path.$faceName.uv_rotation")
+                        ?: 0
+
+                    require(uvRotation in setOf(0, 90, 180, 270)) {
+                        "$path.$faceName.uv_rotation должен быть 0, 90, 180 или 270."
+                    }
+
+                    faces[faceName] = CubeFaceUv(
                         uv = uv,
-                        uvSize = uvSize
+                        uvSize = uvSize,
+                        uvRotation = uvRotation
                     )
                 }
 
@@ -492,6 +508,26 @@ object GeckoGeometryLoader {
 
             else -> throw IllegalArgumentException(
                 "$path должен быть массивом или объектом."
+            )
+        }
+    }
+
+    private fun defaultFaceUvSize(
+        faceName: String,
+        cubeSize: Vec3
+    ): Vec2 {
+        return when (faceName) {
+            "north", "south" ->
+                Vec2(cubeSize.x, cubeSize.y)
+
+            "east", "west" ->
+                Vec2(cubeSize.z, cubeSize.y)
+
+            "up", "down" ->
+                Vec2(cubeSize.x, cubeSize.z)
+
+            else -> throw IllegalArgumentException(
+                "Неизвестная UV-грань '$faceName'."
             )
         }
     }
