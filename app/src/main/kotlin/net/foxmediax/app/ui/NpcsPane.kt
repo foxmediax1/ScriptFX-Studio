@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -486,6 +487,11 @@ fun NpcsPane(projectRoot: File) {
                             textureReference = definition.texture,
                             textureFiles = assets?.textures.orEmpty()
                         ),
+                        modelFile = previewState.sourceFile,
+                        onModelSaved = { file ->
+                            previewRevision++
+                            setStatus("Модель сохранена: ${file.name}")
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
 
@@ -959,6 +965,7 @@ fun NpcsPane(projectRoot: File) {
 
 private data class NpcModelPreviewState(
     val geometry: GeckoGeometryLoader.Geometry? = null,
+    val sourceFile: File? = null,
     val loading: Boolean = false,
     val message: String? = null,
     val isError: Boolean = false
@@ -1027,7 +1034,10 @@ private fun rememberNpcModelPreviewState(
         }
 
         else -> {
-            NpcModelPreviewState(loading = true)
+            NpcModelPreviewState(
+                sourceFile = modelFile,
+                loading = true
+            )
         }
     }
 
@@ -1045,7 +1055,10 @@ private fun rememberNpcModelPreviewState(
             return@produceState
         }
 
-        value = NpcModelPreviewState(loading = true)
+        value = NpcModelPreviewState(
+            sourceFile = modelFile,
+            loading = true
+        )
 
         try {
             val geometry = withContext(Dispatchers.IO) {
@@ -1060,18 +1073,21 @@ private fun rememberNpcModelPreviewState(
             value = if (geometry.cubeCount == 0) {
                 NpcModelPreviewState(
                     geometry = geometry,
+                    sourceFile = modelFile,
                     message = "Геометрия загружена, но не содержит кубов.",
                     isError = true
                 )
             } else {
                 NpcModelPreviewState(
-                    geometry = geometry
+                    geometry = geometry,
+                    sourceFile = modelFile
                 )
             }
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
             value = NpcModelPreviewState(
+                sourceFile = modelFile,
                 message = error.message
                     ?: "Не удалось загрузить геометрию модели.",
                 isError = true
