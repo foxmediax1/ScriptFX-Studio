@@ -19,6 +19,8 @@ import kotlin.math.abs
  * - выравнивание по краям;
  * - выравнивание по центру;
  * - равномерное распределение;
+ * - групповое масштабирование;
+ * - групповой поворот на 90 градусов;
  * - преобразование Box UV в per-face UV;
  * - отрицательные размеры UV;
  * - UV-повороты;
@@ -27,6 +29,7 @@ import kotlin.math.abs
 object GeckoUvGroupEditor {
 
     private const val OPERATION_EPSILON = 0.0001f
+    private const val CORNER_EPSILON = 0.001f
 
     enum class Operation {
         ALIGN_LEFT,
@@ -112,21 +115,10 @@ object GeckoUvGroupEditor {
             )
         }
 
-        val updatedFaces =
-            linkedMapOf<String, CubeFaceUv>()
-
-        // При переходе с Box UV материализуем все грани.
-        if (boxUv != null) {
-            resolvedFaces.forEach { (face, faceUv) ->
-                updatedFaces[face.key] = CubeFaceUv(
-                    uv = faceUv.uv,
-                    uvSize = faceUv.uvSize,
-                    uvRotation = faceUv.rotation
-                )
-            }
-        } else {
-            updatedFaces.putAll(cube.uv.faces)
-        }
+        val updatedFaces = materializeFaces(
+            cube = cube,
+            resolvedFaces = resolvedFaces
+        )
 
         selectedFaces.forEach { face ->
             val currentFace = updatedFaces[face.key]
@@ -163,36 +155,17 @@ object GeckoUvGroupEditor {
         faces: Set<GeckoUvMapper.Face>,
         operation: Operation
     ): CubeUv? {
-        if (faces.size < 2) {
-            return null
-        }
-
         val resolvedFaces = GeckoUvMapper.resolve(cube)
-
         val selectedFaces = faces.intersect(resolvedFaces.keys)
 
         if (selectedFaces.size < 2) {
             return null
         }
 
-        val bounds = selectedFaces.mapNotNull { face ->
-            val faceUv = resolvedFaces[face]
-                ?: return@mapNotNull null
-
-            val corners = GeckoUvMapper.corners(faceUv)
-
-            if (corners.isEmpty()) {
-                return@mapNotNull null
-            }
-
-            FaceBounds(
-                face = face,
-                minU = corners.minOf { it.x },
-                maxU = corners.maxOf { it.x },
-                minV = corners.minOf { it.y },
-                maxV = corners.maxOf { it.y }
-            )
-        }
+        val bounds = calculateBounds(
+            resolvedFaces = resolvedFaces,
+            faces = selectedFaces
+        )
 
         if (bounds.size < 2) {
             return null
@@ -275,22 +248,10 @@ object GeckoUvGroupEditor {
             return null
         }
 
-        val updatedFaces =
-            linkedMapOf<String, CubeFaceUv>()
-
-        // При групповых операциях Box UV всегда
-        // преобразуется в независимые UV-грани.
-        if (cube.uv.boxUv != null) {
-            resolvedFaces.forEach { (face, faceUv) ->
-                updatedFaces[face.key] = CubeFaceUv(
-                    uv = faceUv.uv,
-                    uvSize = faceUv.uvSize,
-                    uvRotation = faceUv.rotation
-                )
-            }
-        } else {
-            updatedFaces.putAll(cube.uv.faces)
-        }
+        val updatedFaces = materializeFaces(
+            cube = cube,
+            resolvedFaces = resolvedFaces
+        )
 
         val horizontal = when (operation) {
             Operation.ALIGN_LEFT,
@@ -326,6 +287,257 @@ object GeckoUvGroupEditor {
             boxUv = null,
             faces = updatedFaces
         )
+    }
+
+    /**
+     * Масштабирует выбранные UV-грани относительно общего центра.
+     *
+     * scaleU и scaleV должны быть положительными конечными числами.
+     *
+     * Значения:
+     * - 0.9f — уменьшение на 10%;
+     * - 1.1f — увеличение на 10%;
+     * - 1.0f — без изменения.
+     *
+     * Размеры каждой грани масштабируются вместе с её положением.
+     * Отрицательные UV-размеры и uv_rotation сохраняются.
+     *
+     * Box UV преобразуется в per-face UV.
+     */
+    fun scale(
+        cube: Cube,
+        faces: Set<GeckoUvMapper.Face>,
+        scaleU: Float,
+        scaleV: Float
+    ): CubeUv? {
+        require(scaleU.isFinite() && scaleV.isFinite()) {
+            "Коэффициенты масштабирования должны быть конечными числами."
+        }
+
+        require(scaleU > 0f && scaleV > 0f) {
+            "Коэффициенты масштабирования должны быть больше нуля."
+        }
+
+        if (
+            abs(scaleU - 1f) < OPERATION_EPSILON &&
+            abs(scaleV - 1f) < OPERATION_EPSILON
+        ) {
+            return null
+        }
+
+        val resolvedFaces = GeckoUvMapper.resolve(cube)
+        val selectedFaces = faces.intersect(resolvedFaces.keys)
+
+        if (selectedFaces.size < 2) {
+            return null
+        }
+
+        val bounds = calculateBounds(
+            resolvedFaces = resolvedFaces,
+            faces = selectedFaces
+        )
+
+        if (bounds.size < 2) {
+            return null
+        }
+
+        val centerU = (
+                bounds.minOf { it.minU } +
+                        bounds.maxOf { it.maxU }
+                ) * 0.5f
+
+        val centerV = (
+                bounds.minOf { it.minV } +
+                        bounds.maxOf { it.maxV }
+                ) * 0.5f
+
+        val updatedFaces = materializeFaces(
+            cube = cube,
+            resolvedFaces = resolvedFaces
+        )
+
+        selectedFaces.forEach { face ->
+            val currentFace = updatedFaces[face.key]
+                ?: return@forEach
+
+            val updatedUv = Vec2(
+                x = centerU +
+                        (currentFace.uv.x - centerU) * scaleU,
+                y = centerV +
+                        (currentFace.uv.y - centerV) * scaleV
+            )
+
+            val updatedSize = Vec2(
+                x = currentFace.uvSize.x * scaleU,
+                y = currentFace.uvSize.y * scaleV
+            )
+
+            require(
+                updatedUv.x.isFinite() &&
+                        updatedUv.y.isFinite() &&
+                        updatedSize.x.isFinite() &&
+                        updatedSize.y.isFinite()
+            ) {
+                "Результат масштабирования UV выходит за допустимый диапазон."
+            }
+
+            updatedFaces[face.key] = currentFace.copy(
+                uv = updatedUv,
+                uvSize = updatedSize
+            )
+        }
+
+        return CubeUv(
+            boxUv = null,
+            faces = updatedFaces
+        )
+    }
+
+    /**
+     * Поворачивает выбранные UV-грани вокруг общего центра.
+     *
+     * quarterTurnsClockwise:
+     * - 1 — на 90 градусов по часовой стрелке;
+     * - 2 — на 180 градусов;
+     * - 3 или -1 — на 270 градусов по часовой стрелке
+     *   или на 90 градусов против часовой стрелки;
+     * - 0 — без изменения.
+     *
+     * Поворот выполняется в координатах текстуры.
+     * Поскольку UV-грань остаётся прямоугольной,
+     * координаты и uv_rotation пересчитываются так,
+     * чтобы сохранить соответствие вершин модели.
+     *
+     * Box UV преобразуется в per-face UV.
+     */
+    fun rotate(
+        cube: Cube,
+        faces: Set<GeckoUvMapper.Face>,
+        quarterTurnsClockwise: Int
+    ): CubeUv? {
+        val turns = (
+                quarterTurnsClockwise % 4 + 4
+                ) % 4
+
+        if (turns == 0) {
+            return null
+        }
+
+        val resolvedFaces = GeckoUvMapper.resolve(cube)
+        val selectedFaces = faces.intersect(resolvedFaces.keys)
+
+        if (selectedFaces.size < 2) {
+            return null
+        }
+
+        val bounds = calculateBounds(
+            resolvedFaces = resolvedFaces,
+            faces = selectedFaces
+        )
+
+        if (bounds.size < 2) {
+            return null
+        }
+
+        val centerU = (
+                bounds.minOf { it.minU } +
+                        bounds.maxOf { it.maxU }
+                ) * 0.5f
+
+        val centerV = (
+                bounds.minOf { it.minV } +
+                        bounds.maxOf { it.maxV }
+                ) * 0.5f
+
+        val updatedFaces = materializeFaces(
+            cube = cube,
+            resolvedFaces = resolvedFaces
+        )
+
+        selectedFaces.forEach { face ->
+            val currentFace = resolvedFaces[face]
+                ?: return@forEach
+
+            val rotatedCorners = GeckoUvMapper
+                .corners(currentFace)
+                .map { corner ->
+                    rotatePoint(
+                        point = corner,
+                        centerU = centerU,
+                        centerV = centerV,
+                        quarterTurnsClockwise = turns
+                    )
+                }
+
+            val updatedFace = faceUvFromCorners(
+                corners = rotatedCorners
+            )
+
+            updatedFaces[face.key] = updatedFace
+        }
+
+        return CubeUv(
+            boxUv = null,
+            faces = updatedFaces
+        )
+    }
+
+    /**
+     * Рассчитывает ограничивающие прямоугольники граней.
+     *
+     * Используются фактические UV-углы, поэтому учитываются:
+     * - отрицательные размеры;
+     * - mirror;
+     * - uv_rotation.
+     */
+    private fun calculateBounds(
+        resolvedFaces: Map<GeckoUvMapper.Face, GeckoUvMapper.FaceUv>,
+        faces: Set<GeckoUvMapper.Face>
+    ): List<FaceBounds> {
+        return faces.mapNotNull { face ->
+            val faceUv = resolvedFaces[face]
+                ?: return@mapNotNull null
+
+            val corners = GeckoUvMapper.corners(faceUv)
+
+            if (corners.isEmpty()) {
+                return@mapNotNull null
+            }
+
+            FaceBounds(
+                face = face,
+                minU = corners.minOf { it.x },
+                maxU = corners.maxOf { it.x },
+                minV = corners.minOf { it.y },
+                maxV = corners.maxOf { it.y }
+            )
+        }
+    }
+
+    /**
+     * Преобразует Box UV в карту per-face UV.
+     *
+     * При per-face UV копирует исходную карту без изменений.
+     */
+    private fun materializeFaces(
+        cube: Cube,
+        resolvedFaces: Map<GeckoUvMapper.Face, GeckoUvMapper.FaceUv>
+    ): MutableMap<String, CubeFaceUv> {
+        val result = linkedMapOf<String, CubeFaceUv>()
+
+        if (cube.uv.boxUv != null) {
+            resolvedFaces.forEach { (face, faceUv) ->
+                result[face.key] = CubeFaceUv(
+                    uv = faceUv.uv,
+                    uvSize = faceUv.uvSize,
+                    uvRotation = faceUv.rotation
+                )
+            }
+        } else {
+            result.putAll(cube.uv.faces)
+        }
+
+        return result
     }
 
     /**
@@ -378,8 +590,7 @@ object GeckoUvGroupEditor {
                 lastStart - firstEnd - middleSize
                 ) / (sorted.size - 1).toFloat()
 
-        val offsets =
-            linkedMapOf<GeckoUvMapper.Face, Float>()
+        val offsets = linkedMapOf<GeckoUvMapper.Face, Float>()
 
         var cursor = firstEnd + gap
 
@@ -404,5 +615,119 @@ object GeckoUvGroupEditor {
         }
 
         return offsets
+    }
+
+    /**
+     * Поворачивает точку на указанное количество четвертей оборота.
+     *
+     * Положительное направление — по часовой стрелке
+     * в экранной системе координат UV, где Y направлена вниз.
+     */
+    private fun rotatePoint(
+        point: Vec2,
+        centerU: Float,
+        centerV: Float,
+        quarterTurnsClockwise: Int
+    ): Vec2 {
+        var deltaU = point.x - centerU
+        var deltaV = point.y - centerV
+
+        repeat(quarterTurnsClockwise) {
+            val previousU = deltaU
+
+            deltaU = -deltaV
+            deltaV = previousU
+        }
+
+        return Vec2(
+            x = centerU + deltaU,
+            y = centerV + deltaV
+        )
+    }
+
+    /**
+     * Восстанавливает CubeFaceUv по четырём углам.
+     *
+     * Подбирает uv_rotation, при котором GeckoUvMapper.corners()
+     * возвращает исходный порядок углов.
+     *
+     * Это позволяет поворачивать UV-островки, не теряя
+     * соответствие UV-координат вершинам модели.
+     */
+    private fun faceUvFromCorners(
+        corners: List<Vec2>
+    ): CubeFaceUv {
+        require(corners.size == 4) {
+            "Для восстановления UV-граней требуется четыре угла."
+        }
+
+        val candidates = listOf(
+            0 to corners,
+
+            90 to listOf(
+                corners[1],
+                corners[2],
+                corners[3],
+                corners[0]
+            ),
+
+            180 to listOf(
+                corners[2],
+                corners[3],
+                corners[0],
+                corners[1]
+            ),
+
+            270 to listOf(
+                corners[3],
+                corners[0],
+                corners[1],
+                corners[2]
+            )
+        )
+
+        for ((rotation, base) in candidates) {
+            val u = base[0].x
+            val v = base[3].y
+
+            val width = base[1].x - u
+            val height = base[0].y - v
+
+            val expectedBase = listOf(
+                Vec2(u, v + height),
+                Vec2(u + width, v + height),
+                Vec2(u + width, v),
+                Vec2(u, v)
+            )
+
+            val isRectangle = base.indices.all { index ->
+                pointsEqual(
+                    base[index],
+                    expectedBase[index]
+                )
+            }
+
+            if (!isRectangle) {
+                continue
+            }
+
+            return CubeFaceUv(
+                uv = Vec2(u, v),
+                uvSize = Vec2(width, height),
+                uvRotation = rotation
+            )
+        }
+
+        error(
+            "Не удалось восстановить прямоугольную UV-грань после поворота."
+        )
+    }
+
+    private fun pointsEqual(
+        first: Vec2,
+        second: Vec2
+    ): Boolean {
+        return abs(first.x - second.x) <= CORNER_EPSILON &&
+                abs(first.y - second.y) <= CORNER_EPSILON
     }
 }
