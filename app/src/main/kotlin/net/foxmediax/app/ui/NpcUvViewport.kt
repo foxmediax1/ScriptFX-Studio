@@ -7,6 +7,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
@@ -95,6 +97,37 @@ private enum class UvDragMode {
     PAN
 }
 
+private enum class UvGroupOperation {
+    ALIGN_LEFT,
+    ALIGN_CENTER_X,
+    ALIGN_RIGHT,
+    ALIGN_TOP,
+    ALIGN_CENTER_Y,
+    ALIGN_BOTTOM,
+    DISTRIBUTE_X,
+    DISTRIBUTE_Y
+}
+
+private data class UvFaceBounds(
+    val face: GeckoUvMapper.Face,
+    val minU: Float,
+    val maxU: Float,
+    val minV: Float,
+    val maxV: Float
+) {
+    val width: Float
+        get() = maxU - minU
+
+    val height: Float
+        get() = maxV - minV
+
+    val centerU: Float
+        get() = (minU + maxU) * 0.5f
+
+    val centerV: Float
+        get() = (minV + maxV) * 0.5f
+}
+
 /**
  * 2D UV-редактор выбранного куба.
  *
@@ -111,7 +144,9 @@ private enum class UvDragMode {
  * - панорамирование;
  * - сброс масштаба и положения;
  * - множественное выделение UV-граней;
- * - совместное перемещение выбранных граней.
+ * - совместное перемещение выбранных граней;
+ * - выравнивание граней по краям и центрам;
+ * - равномерное распределение граней.
  */
 @Composable
 fun NpcUvViewport(
@@ -179,7 +214,8 @@ fun NpcUvViewport(
                 StudioColors.Border,
                 RoundedCornerShape(8.dp)
             )
-            .padding(8.dp),
+            .padding(8.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
@@ -707,6 +743,144 @@ fun NpcUvViewport(
             }
         }
 
+        // Выравнивание выбранных UV-граней по горизонтали.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                "X:",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
+            TextButton(
+                onClick = {
+                    applyUvGroupOperation(
+                        cube,
+                        selectedFaces,
+                        UvGroupOperation.ALIGN_LEFT
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("Лево", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    applyUvGroupOperation(
+                        cube,
+                        selectedFaces,
+                        UvGroupOperation.ALIGN_CENTER_X
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("Центр", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    applyUvGroupOperation(
+                        cube,
+                        selectedFaces,
+                        UvGroupOperation.ALIGN_RIGHT
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("Право", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    applyUvGroupOperation(
+                        cube,
+                        selectedFaces,
+                        UvGroupOperation.DISTRIBUTE_X
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 3,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("Распред.", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        // Выравнивание выбранных UV-граней по вертикали.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                "Y:",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
+            TextButton(
+                onClick = {
+                    applyUvGroupOperation(
+                        cube,
+                        selectedFaces,
+                        UvGroupOperation.ALIGN_TOP
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("Верх", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    applyUvGroupOperation(
+                        cube,
+                        selectedFaces,
+                        UvGroupOperation.ALIGN_CENTER_Y
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("Центр", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    applyUvGroupOperation(
+                        cube,
+                        selectedFaces,
+                        UvGroupOperation.ALIGN_BOTTOM
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("Низ", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    applyUvGroupOperation(
+                        cube,
+                        selectedFaces,
+                        UvGroupOperation.DISTRIBUTE_Y
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 3,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("Распред.", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
         // Управление масштабом.
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1166,6 +1340,145 @@ private fun translateFacesUv(
         boxUv = null,
         faces = updatedFaces
     )
+}
+
+/**
+ * Выравнивает или распределяет группу UV-граней.
+ *
+ * Первая и последняя грани при распределении остаются на месте.
+ * Box UV перед операцией преобразуется в per-face UV.
+ */
+private fun applyUvGroupOperation(
+    cube: GeckoGeometryLoader.Cube,
+    faces: Set<GeckoUvMapper.Face>,
+    operation: UvGroupOperation
+): GeckoGeometryLoader.CubeUv? {
+    if (faces.size < 2) return null
+
+    val resolvedFaces = GeckoUvMapper.resolve(cube)
+
+    val bounds = faces.mapNotNull { face ->
+        val faceUv = resolvedFaces[face] ?: return@mapNotNull null
+        val corners = GeckoUvMapper.corners(faceUv)
+        if (corners.isEmpty()) return@mapNotNull null
+
+        UvFaceBounds(
+            face = face,
+            minU = corners.minOf { it.x },
+            maxU = corners.maxOf { it.x },
+            minV = corners.minOf { it.y },
+            maxV = corners.maxOf { it.y }
+        )
+    }
+
+    if (bounds.size < 2) return null
+
+    val offsets = when (operation) {
+        UvGroupOperation.ALIGN_LEFT -> {
+            val target = bounds.minOf { it.minU }
+            bounds.associate { it.face to (target - it.minU) }
+        }
+        UvGroupOperation.ALIGN_CENTER_X -> {
+            val target = (bounds.minOf { it.minU } + bounds.maxOf { it.maxU }) * 0.5f
+            bounds.associate { it.face to (target - it.centerU) }
+        }
+        UvGroupOperation.ALIGN_RIGHT -> {
+            val target = bounds.maxOf { it.maxU }
+            bounds.associate { it.face to (target - it.maxU) }
+        }
+        UvGroupOperation.ALIGN_TOP -> {
+            val target = bounds.minOf { it.minV }
+            bounds.associate { it.face to (target - it.minV) }
+        }
+        UvGroupOperation.ALIGN_CENTER_Y -> {
+            val target = (bounds.minOf { it.minV } + bounds.maxOf { it.maxV }) * 0.5f
+            bounds.associate { it.face to (target - it.centerV) }
+        }
+        UvGroupOperation.ALIGN_BOTTOM -> {
+            val target = bounds.maxOf { it.maxV }
+            bounds.associate { it.face to (target - it.maxV) }
+        }
+        UvGroupOperation.DISTRIBUTE_X ->
+            distributeUvBounds(bounds, horizontal = true)
+        UvGroupOperation.DISTRIBUTE_Y ->
+            distributeUvBounds(bounds, horizontal = false)
+    }
+
+    if (offsets.isEmpty() || offsets.values.all { abs(it) < 0.0001f }) {
+        return null
+    }
+
+    val updatedFaces: MutableMap<String, GeckoGeometryLoader.CubeFaceUv> =
+        linkedMapOf()
+
+    if (cube.uv.boxUv != null) {
+        resolvedFaces.forEach { (face, faceUv) ->
+            updatedFaces[face.key] = GeckoGeometryLoader.CubeFaceUv(
+                uv = faceUv.uv,
+                uvSize = faceUv.uvSize,
+                uvRotation = faceUv.rotation
+            )
+        }
+    } else {
+        updatedFaces.putAll(cube.uv.faces)
+    }
+
+    val horizontal = operation == UvGroupOperation.ALIGN_LEFT ||
+            operation == UvGroupOperation.ALIGN_CENTER_X ||
+            operation == UvGroupOperation.ALIGN_RIGHT ||
+            operation == UvGroupOperation.DISTRIBUTE_X
+
+    offsets.forEach { (face, delta) ->
+        if (abs(delta) < 0.0001f) return@forEach
+        val currentFace = updatedFaces[face.key] ?: return@forEach
+
+        updatedFaces[face.key] = currentFace.copy(
+            uv = GeckoGeometryLoader.Vec2(
+                x = currentFace.uv.x + if (horizontal) delta else 0f,
+                y = currentFace.uv.y + if (horizontal) 0f else delta
+            )
+        )
+    }
+
+    return GeckoGeometryLoader.CubeUv(
+        boxUv = null,
+        faces = updatedFaces
+    )
+}
+
+/**
+ * Распределяет грани с одинаковым интервалом между bounding boxes.
+ */
+private fun distributeUvBounds(
+    bounds: List<UvFaceBounds>,
+    horizontal: Boolean
+): Map<GeckoUvMapper.Face, Float> {
+    if (bounds.size < 3) return emptyMap()
+
+    val sorted = if (horizontal) bounds.sortedBy { it.minU } else bounds.sortedBy { it.minV }
+    val first = sorted.first()
+    val last = sorted.last()
+
+    val firstEnd = if (horizontal) first.maxU else first.maxV
+    val lastStart = if (horizontal) last.minU else last.minV
+
+    val middleSize = sorted.subList(1, sorted.lastIndex).sumOf {
+        if (horizontal) it.width.toDouble() else it.height.toDouble()
+    }.toFloat()
+
+    val gap = (lastStart - firstEnd - middleSize) / (sorted.size - 1).toFloat()
+    val offsets = linkedMapOf<GeckoUvMapper.Face, Float>()
+    var cursor = firstEnd + gap
+
+    for (index in 1 until sorted.lastIndex) {
+        val item = sorted[index]
+        val currentStart = if (horizontal) item.minU else item.minV
+        val extent = if (horizontal) item.width else item.height
+        offsets[item.face] = cursor - currentStart
+        cursor += extent + gap
+    }
+
+    return offsets
 }
 
 /**
