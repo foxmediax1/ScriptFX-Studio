@@ -396,6 +396,336 @@ class GeckoUvGroupEditorTest {
         assertEquals(cube.uv, updated)
     }
 
+    @Test
+    fun `scales selected faces around common group center`() {
+        val cube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(0f, 0f),
+                    uvSize = Vec2(2f, 2f),
+                    uvRotation = 90
+                ),
+                Face.SOUTH to CubeFaceUv(
+                    uv = Vec2(8f, 0f),
+                    uvSize = Vec2(-2f, 2f),
+                    uvRotation = 270
+                ),
+                Face.EAST to CubeFaceUv(
+                    uv = Vec2(20f, 20f),
+                    uvSize = Vec2(3f, 3f)
+                )
+            )
+        )
+
+        val originalEast = cube.uv.faces.getValue("east")
+
+        val updatedUv = GeckoUvGroupEditor.scale(
+            cube = cube,
+            faces = setOf(Face.NORTH, Face.SOUTH),
+            scaleU = 2f,
+            scaleV = 0.5f
+        )
+
+        val updatedCube = cube.copy(
+            uv = updatedUv ?: error("Ожидалось изменение UV.")
+        )
+
+        val north = updatedCube.uv.faces.getValue("north")
+        val south = updatedCube.uv.faces.getValue("south")
+
+        assertEquals(
+            Vec2(-4f, 0.5f),
+            north.uv
+        )
+
+        assertEquals(
+            Vec2(4f, 1f),
+            north.uvSize
+        )
+
+        assertEquals(
+            90,
+            north.uvRotation
+        )
+
+        assertEquals(
+            Vec2(12f, 0.5f),
+            south.uv
+        )
+
+        assertEquals(
+            Vec2(-4f, 1f),
+            south.uvSize
+        )
+
+        assertEquals(
+            270,
+            south.uvRotation
+        )
+
+        // Невыбранная грань не изменяется.
+        assertEquals(
+            originalEast,
+            updatedCube.uv.faces.getValue("east")
+        )
+
+        // Центр всей группы остаётся прежним.
+        val northBounds = bounds(updatedCube, Face.NORTH)
+        val southBounds = bounds(updatedCube, Face.SOUTH)
+
+        assertEquals(
+            4f,
+            (
+                    northBounds.minU + southBounds.maxU
+                    ) * 0.5f,
+            0.001f
+        )
+
+        assertEquals(
+            1f,
+            (
+                    northBounds.minV + southBounds.maxV
+                    ) * 0.5f,
+            0.001f
+        )
+    }
+
+    @Test
+    fun `rejects invalid scale factors`() {
+        val cube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(0f, 0f),
+                    uvSize = Vec2(2f, 2f)
+                ),
+                Face.SOUTH to CubeFaceUv(
+                    uv = Vec2(5f, 0f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        assertFailsWith<IllegalArgumentException> {
+            GeckoUvGroupEditor.scale(
+                cube = cube,
+                faces = setOf(Face.NORTH, Face.SOUTH),
+                scaleU = 0f,
+                scaleV = 1f
+            )
+        }
+
+        assertFailsWith<IllegalArgumentException> {
+            GeckoUvGroupEditor.scale(
+                cube = cube,
+                faces = setOf(Face.NORTH, Face.SOUTH),
+                scaleU = Float.NaN,
+                scaleV = 1f
+            )
+        }
+    }
+
+    @Test
+    fun `rotates selected faces clockwise and preserves vertex mapping`() {
+        val cube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(0f, 0f),
+                    uvSize = Vec2(2f, 4f)
+                ),
+                Face.SOUTH to CubeFaceUv(
+                    uv = Vec2(6f, 0f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        val originalFaces = GeckoUvMapper.resolve(cube)
+
+        // Центр объединённой группы: (4, 2).
+        val center = Vec2(4f, 2f)
+
+        val updatedUv = GeckoUvGroupEditor.rotate(
+            cube = cube,
+            faces = setOf(Face.NORTH, Face.SOUTH),
+            quarterTurnsClockwise = 1
+        )
+
+        val updatedCube = cube.copy(
+            uv = updatedUv ?: error("Ожидался поворот UV.")
+        )
+
+        for (face in setOf(Face.NORTH, Face.SOUTH)) {
+            val originalCorners = GeckoUvMapper.corners(
+                originalFaces.getValue(face)
+            )
+
+            val expectedCorners = originalCorners.map {
+                rotateClockwise(
+                    point = it,
+                    center = center
+                )
+            }
+
+            val actualCorners = GeckoUvMapper.corners(
+                GeckoUvMapper.resolve(updatedCube).getValue(face)
+            )
+
+            assertVec2ListNear(
+                expected = expectedCorners,
+                actual = actualCorners
+            )
+        }
+
+        assertEquals(
+            90,
+            updatedCube.uv.faces.getValue("north").uvRotation
+        )
+
+        assertEquals(
+            90,
+            updatedCube.uv.faces.getValue("south").uvRotation
+        )
+    }
+
+    @Test
+    fun `counterclockwise rotation restores original uv corners`() {
+        val cube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(1f, 2f),
+                    uvSize = Vec2(5f, 3f),
+                    uvRotation = 90
+                ),
+                Face.SOUTH to CubeFaceUv(
+                    uv = Vec2(10f, 4f),
+                    uvSize = Vec2(-4f, 2f),
+                    uvRotation = 270
+                )
+            )
+        )
+
+        val originalCorners = GeckoUvMapper.resolve(cube)
+            .mapValues { (_, faceUv) ->
+                GeckoUvMapper.corners(faceUv)
+            }
+
+        val selected = setOf(Face.NORTH, Face.SOUTH)
+
+        val turnedUv = GeckoUvGroupEditor.rotate(
+            cube = cube,
+            faces = selected,
+            quarterTurnsClockwise = 1
+        ) ?: error("Ожидался первый поворот.")
+
+        val turnedCube = cube.copy(
+            uv = turnedUv
+        )
+
+        val restoredUv = GeckoUvGroupEditor.rotate(
+            cube = turnedCube,
+            faces = selected,
+            quarterTurnsClockwise = -1
+        ) ?: error("Ожидался обратный поворот.")
+
+        val restoredCube = turnedCube.copy(
+            uv = restoredUv
+        )
+
+        val restoredCorners = GeckoUvMapper.resolve(restoredCube)
+
+        for (face in selected) {
+            assertVec2ListNear(
+                expected = originalCorners.getValue(face),
+                actual = GeckoUvMapper.corners(
+                    restoredCorners.getValue(face)
+                )
+            )
+        }
+    }
+
+    @Test
+    fun `rotating partial box uv selection converts it to per face`() {
+        val cube = createBoxCube(
+            origin = Vec2(4f, 5f)
+        )
+
+        val originalFaces = GeckoUvMapper.resolve(cube)
+
+        val selected = setOf(
+            Face.NORTH,
+            Face.EAST
+        )
+
+        val selectedCorners = selected.associateWith { face ->
+            GeckoUvMapper.corners(
+                originalFaces.getValue(face)
+            )
+        }
+
+        val selectedPoints = selectedCorners.values.flatten()
+
+        val center = Vec2(
+            x = (
+                    selectedPoints.minOf { it.x } +
+                            selectedPoints.maxOf { it.x }
+                    ) * 0.5f,
+            y = (
+                    selectedPoints.minOf { it.y } +
+                            selectedPoints.maxOf { it.y }
+                    ) * 0.5f
+        )
+
+        val updatedUv = GeckoUvGroupEditor.rotate(
+            cube = cube,
+            faces = selected,
+            quarterTurnsClockwise = 1
+        )
+
+        val updatedCube = cube.copy(
+            uv = updatedUv ?: error("Ожидался поворот UV.")
+        )
+
+        assertNull(updatedCube.uv.boxUv)
+        assertEquals(6, updatedCube.uv.faces.size)
+
+        val updatedFaces = GeckoUvMapper.resolve(updatedCube)
+
+        for (face in originalFaces.keys) {
+            if (face in selected) {
+                val expected = selectedCorners.getValue(face).map {
+                    rotateClockwise(it, center)
+                }
+
+                assertVec2ListNear(
+                    expected = expected,
+                    actual = GeckoUvMapper.corners(
+                        updatedFaces.getValue(face)
+                    )
+                )
+            } else {
+                assertEquals(
+                    originalFaces.getValue(face),
+                    updatedFaces.getValue(face)
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `does not rotate when zero quarter turns are requested`() {
+        val cube = createBoxCube(
+            origin = Vec2(0f, 0f)
+        )
+
+        assertNull(
+            GeckoUvGroupEditor.rotate(
+                cube = cube,
+                faces = GeckoUvMapper.resolve(cube).keys,
+                quarterTurnsClockwise = 0
+            )
+        )
+    }
+
     private fun createBoxCube(
         origin: Vec2,
         mirror: Boolean = false
@@ -439,6 +769,38 @@ class GeckoUvGroupEditorTest {
             minV = corners.minOf { it.y },
             maxV = corners.maxOf { it.y }
         )
+    }
+
+    private fun rotateClockwise(
+        point: Vec2,
+        center: Vec2
+    ): Vec2 {
+        return Vec2(
+            x = center.x - (point.y - center.y),
+            y = center.y + (point.x - center.x)
+        )
+    }
+
+    private fun assertVec2ListNear(
+        expected: List<Vec2>,
+        actual: List<Vec2>,
+        tolerance: Float = 0.001f
+    ) {
+        assertEquals(expected.size, actual.size)
+
+        expected.zip(actual).forEach { (expectedPoint, actualPoint) ->
+            assertEquals(
+                expectedPoint.x,
+                actualPoint.x,
+                tolerance
+            )
+
+            assertEquals(
+                expectedPoint.y,
+                actualPoint.y,
+                tolerance
+            )
+        }
     }
 
     private data class FaceBoundsForTest(
