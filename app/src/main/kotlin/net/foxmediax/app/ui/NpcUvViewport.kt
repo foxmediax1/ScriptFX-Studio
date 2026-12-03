@@ -116,7 +116,9 @@ private enum class UvDragMode {
  * - множественное выделение UV-граней;
  * - совместное перемещение выбранных граней;
  * - выравнивание граней по краям и центрам;
- * - равномерное распределение граней.
+ * - равномерное распределение граней;
+ * - групповое масштабирование;
+ * - групповой поворот.
  */
 @Composable
 fun NpcUvViewport(
@@ -851,7 +853,121 @@ fun NpcUvViewport(
             }
         }
 
-        // Управление масштабом.
+        // Масштабирование UV-группы по горизонтали и вертикали.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                "Масштаб:",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
+            TextButton(
+                onClick = {
+                    GeckoUvGroupEditor.scale(
+                        cube = cube,
+                        faces = selectedFaces,
+                        scaleU = 0.9f,
+                        scaleV = 1f
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+            ) {
+                Text("X 90%", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    GeckoUvGroupEditor.scale(
+                        cube = cube,
+                        faces = selectedFaces,
+                        scaleU = 1.1f,
+                        scaleV = 1f
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+            ) {
+                Text("X 110%", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    GeckoUvGroupEditor.scale(
+                        cube = cube,
+                        faces = selectedFaces,
+                        scaleU = 1f,
+                        scaleV = 0.9f
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+            ) {
+                Text("Y 90%", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    GeckoUvGroupEditor.scale(
+                        cube = cube,
+                        faces = selectedFaces,
+                        scaleU = 1f,
+                        scaleV = 1.1f
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+            ) {
+                Text("Y 110%", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        // Поворот выбранной группы на 90 градусов.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                "Поворот:",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
+            TextButton(
+                onClick = {
+                    GeckoUvGroupEditor.rotate(
+                        cube = cube,
+                        faces = selectedFaces,
+                        quarterTurnsClockwise = -1
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("↶ 90°", style = MaterialTheme.typography.labelSmall)
+            }
+
+            TextButton(
+                onClick = {
+                    GeckoUvGroupEditor.rotate(
+                        cube = cube,
+                        faces = selectedFaces,
+                        quarterTurnsClockwise = 1
+                    )?.let(latestOnUvChanged.value)
+                },
+                enabled = selectedFaces.size >= 2,
+                contentPadding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
+            ) {
+                Text("↷ 90°", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+
+        // Управление масштабом отображения текстуры.
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -909,7 +1025,7 @@ fun NpcUvViewport(
             when {
                 textureState.loading -> "Загрузка текстуры..."
                 textureState.message != null -> textureState.message
-                else -> "$faceStatus Перетаскивание перемещает группу. У одной грани доступны маркеры размера."
+                else -> "$faceStatus Перетаскивание двигает группу. Масштаб и поворот работают с несколькими гранями."
             },
             color = when {
                 textureState.isError -> StudioColors.Error
