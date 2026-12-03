@@ -35,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.foxmediax.app.npc.GeckoGeometryLoader
 import net.foxmediax.app.npc.GeckoUvMapper
+import net.foxmediax.app.npc.GeckoUvGroupEditor
 import org.jetbrains.skia.Image
 import java.io.File
 import java.io.IOException
@@ -95,37 +96,6 @@ private enum class UvDragMode {
     MOVE_FACE,
     RESIZE_FACE,
     PAN
-}
-
-private enum class UvGroupOperation {
-    ALIGN_LEFT,
-    ALIGN_CENTER_X,
-    ALIGN_RIGHT,
-    ALIGN_TOP,
-    ALIGN_CENTER_Y,
-    ALIGN_BOTTOM,
-    DISTRIBUTE_X,
-    DISTRIBUTE_Y
-}
-
-private data class UvFaceBounds(
-    val face: GeckoUvMapper.Face,
-    val minU: Float,
-    val maxU: Float,
-    val minV: Float,
-    val maxV: Float
-) {
-    val width: Float
-        get() = maxU - minU
-
-    val height: Float
-        get() = maxV - minV
-
-    val centerU: Float
-        get() = (minU + maxU) * 0.5f
-
-    val centerV: Float
-        get() = (minV + maxV) * 0.5f
 }
 
 /**
@@ -468,7 +438,7 @@ fun NpcUvViewport(
                                         return@detectDragGestures
                                     }
 
-                                    translateFacesUv(
+                                    GeckoUvGroupEditor.translateFaces(
                                         cube = currentCube,
                                         faces = draggingFaces.ifEmpty {
                                             setOf(face)
@@ -757,10 +727,10 @@ fun NpcUvViewport(
 
             TextButton(
                 onClick = {
-                    applyUvGroupOperation(
+                    GeckoUvGroupEditor.apply(
                         cube,
                         selectedFaces,
-                        UvGroupOperation.ALIGN_LEFT
+                        GeckoUvGroupEditor.Operation.ALIGN_LEFT
                     )?.let(latestOnUvChanged.value)
                 },
                 enabled = selectedFaces.size >= 2,
@@ -771,10 +741,10 @@ fun NpcUvViewport(
 
             TextButton(
                 onClick = {
-                    applyUvGroupOperation(
+                    GeckoUvGroupEditor.apply(
                         cube,
                         selectedFaces,
-                        UvGroupOperation.ALIGN_CENTER_X
+                        GeckoUvGroupEditor.Operation.ALIGN_CENTER_X
                     )?.let(latestOnUvChanged.value)
                 },
                 enabled = selectedFaces.size >= 2,
@@ -785,10 +755,10 @@ fun NpcUvViewport(
 
             TextButton(
                 onClick = {
-                    applyUvGroupOperation(
+                    GeckoUvGroupEditor.apply(
                         cube,
                         selectedFaces,
-                        UvGroupOperation.ALIGN_RIGHT
+                        GeckoUvGroupEditor.Operation.ALIGN_RIGHT
                     )?.let(latestOnUvChanged.value)
                 },
                 enabled = selectedFaces.size >= 2,
@@ -799,10 +769,10 @@ fun NpcUvViewport(
 
             TextButton(
                 onClick = {
-                    applyUvGroupOperation(
+                    GeckoUvGroupEditor.apply(
                         cube,
                         selectedFaces,
-                        UvGroupOperation.DISTRIBUTE_X
+                        GeckoUvGroupEditor.Operation.DISTRIBUTE_X
                     )?.let(latestOnUvChanged.value)
                 },
                 enabled = selectedFaces.size >= 3,
@@ -826,10 +796,10 @@ fun NpcUvViewport(
 
             TextButton(
                 onClick = {
-                    applyUvGroupOperation(
+                    GeckoUvGroupEditor.apply(
                         cube,
                         selectedFaces,
-                        UvGroupOperation.ALIGN_TOP
+                        GeckoUvGroupEditor.Operation.ALIGN_TOP
                     )?.let(latestOnUvChanged.value)
                 },
                 enabled = selectedFaces.size >= 2,
@@ -840,10 +810,10 @@ fun NpcUvViewport(
 
             TextButton(
                 onClick = {
-                    applyUvGroupOperation(
+                    GeckoUvGroupEditor.apply(
                         cube,
                         selectedFaces,
-                        UvGroupOperation.ALIGN_CENTER_Y
+                        GeckoUvGroupEditor.Operation.ALIGN_CENTER_Y
                     )?.let(latestOnUvChanged.value)
                 },
                 enabled = selectedFaces.size >= 2,
@@ -854,10 +824,10 @@ fun NpcUvViewport(
 
             TextButton(
                 onClick = {
-                    applyUvGroupOperation(
+                    GeckoUvGroupEditor.apply(
                         cube,
                         selectedFaces,
-                        UvGroupOperation.ALIGN_BOTTOM
+                        GeckoUvGroupEditor.Operation.ALIGN_BOTTOM
                     )?.let(latestOnUvChanged.value)
                 },
                 enabled = selectedFaces.size >= 2,
@@ -868,10 +838,10 @@ fun NpcUvViewport(
 
             TextButton(
                 onClick = {
-                    applyUvGroupOperation(
+                    GeckoUvGroupEditor.apply(
                         cube,
                         selectedFaces,
-                        UvGroupOperation.DISTRIBUTE_Y
+                        GeckoUvGroupEditor.Operation.DISTRIBUTE_Y
                     )?.let(latestOnUvChanged.value)
                 },
                 enabled = selectedFaces.size >= 3,
@@ -1225,260 +1195,6 @@ private fun polygonBoundsArea(
     return abs(
         (maxX - minX) * (maxY - minY)
     )
-}
-
-/**
- * Перемещает выбранную UV-грань.
- *
- * Для Box UV меняется общая начальная координата.
- * Для отдельных UV меняется только выбранная грань.
- */
-private fun translateFaceUv(
-    cube: GeckoGeometryLoader.Cube,
-    face: GeckoUvMapper.Face,
-    deltaU: Float,
-    deltaV: Float
-): GeckoGeometryLoader.CubeUv {
-    val uv = cube.uv
-    val boxUv = uv.boxUv
-
-    if (boxUv != null) {
-        return uv.copy(
-            boxUv = GeckoGeometryLoader.Vec2(
-                x = boxUv.x + deltaU,
-                y = boxUv.y + deltaV
-            )
-        )
-    }
-
-    val faceName = face.key
-    val currentFace = uv.faces[faceName]
-        ?: return uv
-
-    val updatedFaces = uv.faces.toMutableMap()
-
-    updatedFaces[faceName] = currentFace.copy(
-        uv = GeckoGeometryLoader.Vec2(
-            x = currentFace.uv.x + deltaU,
-            y = currentFace.uv.y + deltaV
-        )
-    )
-
-    return uv.copy(
-        faces = updatedFaces
-    )
-}
-
-/**
- * Перемещает набор UV-граней.
- *
- * Для Box UV:
- * - одиночный выбор сохраняет старое поведение и перемещает весь Box;
- * - выбор всех граней также перемещает весь Box;
- * - частичное групповое выделение преобразует Box UV
- *   в per-face UV и перемещает только выбранные грани.
- *
- * Для per-face UV перемещаются только выбранные грани.
- */
-private fun translateFacesUv(
-    cube: GeckoGeometryLoader.Cube,
-    faces: Set<GeckoUvMapper.Face>,
-    deltaU: Float,
-    deltaV: Float
-): GeckoGeometryLoader.CubeUv {
-    if (faces.isEmpty()) {
-        return cube.uv
-    }
-
-    val resolvedFaces = GeckoUvMapper.resolve(cube)
-    val boxUv = cube.uv.boxUv
-
-    if (
-        boxUv != null &&
-        (
-                faces.size == 1 ||
-                        faces.containsAll(resolvedFaces.keys)
-                )
-    ) {
-        return translateFaceUv(
-            cube = cube,
-            face = faces.first(),
-            deltaU = deltaU,
-            deltaV = deltaV
-        )
-    }
-
-    val updatedFaces: MutableMap<String, GeckoGeometryLoader.CubeFaceUv> =
-        linkedMapOf()
-
-    if (boxUv != null) {
-        resolvedFaces.forEach { (face, faceUv) ->
-            updatedFaces[face.key] =
-                GeckoGeometryLoader.CubeFaceUv(
-                    uv = faceUv.uv,
-                    uvSize = faceUv.uvSize,
-                    uvRotation = faceUv.rotation
-                )
-        }
-    } else {
-        updatedFaces.putAll(cube.uv.faces)
-    }
-
-    faces.forEach { face ->
-        val currentFace = updatedFaces[face.key]
-            ?: return@forEach
-
-        updatedFaces[face.key] = currentFace.copy(
-            uv = GeckoGeometryLoader.Vec2(
-                x = currentFace.uv.x + deltaU,
-                y = currentFace.uv.y + deltaV
-            )
-        )
-    }
-
-    return GeckoGeometryLoader.CubeUv(
-        boxUv = null,
-        faces = updatedFaces
-    )
-}
-
-/**
- * Выравнивает или распределяет группу UV-граней.
- *
- * Первая и последняя грани при распределении остаются на месте.
- * Box UV перед операцией преобразуется в per-face UV.
- */
-private fun applyUvGroupOperation(
-    cube: GeckoGeometryLoader.Cube,
-    faces: Set<GeckoUvMapper.Face>,
-    operation: UvGroupOperation
-): GeckoGeometryLoader.CubeUv? {
-    if (faces.size < 2) return null
-
-    val resolvedFaces = GeckoUvMapper.resolve(cube)
-
-    val bounds = faces.mapNotNull { face ->
-        val faceUv = resolvedFaces[face] ?: return@mapNotNull null
-        val corners = GeckoUvMapper.corners(faceUv)
-        if (corners.isEmpty()) return@mapNotNull null
-
-        UvFaceBounds(
-            face = face,
-            minU = corners.minOf { it.x },
-            maxU = corners.maxOf { it.x },
-            minV = corners.minOf { it.y },
-            maxV = corners.maxOf { it.y }
-        )
-    }
-
-    if (bounds.size < 2) return null
-
-    val offsets = when (operation) {
-        UvGroupOperation.ALIGN_LEFT -> {
-            val target = bounds.minOf { it.minU }
-            bounds.associate { it.face to (target - it.minU) }
-        }
-        UvGroupOperation.ALIGN_CENTER_X -> {
-            val target = (bounds.minOf { it.minU } + bounds.maxOf { it.maxU }) * 0.5f
-            bounds.associate { it.face to (target - it.centerU) }
-        }
-        UvGroupOperation.ALIGN_RIGHT -> {
-            val target = bounds.maxOf { it.maxU }
-            bounds.associate { it.face to (target - it.maxU) }
-        }
-        UvGroupOperation.ALIGN_TOP -> {
-            val target = bounds.minOf { it.minV }
-            bounds.associate { it.face to (target - it.minV) }
-        }
-        UvGroupOperation.ALIGN_CENTER_Y -> {
-            val target = (bounds.minOf { it.minV } + bounds.maxOf { it.maxV }) * 0.5f
-            bounds.associate { it.face to (target - it.centerV) }
-        }
-        UvGroupOperation.ALIGN_BOTTOM -> {
-            val target = bounds.maxOf { it.maxV }
-            bounds.associate { it.face to (target - it.maxV) }
-        }
-        UvGroupOperation.DISTRIBUTE_X ->
-            distributeUvBounds(bounds, horizontal = true)
-        UvGroupOperation.DISTRIBUTE_Y ->
-            distributeUvBounds(bounds, horizontal = false)
-    }
-
-    if (offsets.isEmpty() || offsets.values.all { abs(it) < 0.0001f }) {
-        return null
-    }
-
-    val updatedFaces: MutableMap<String, GeckoGeometryLoader.CubeFaceUv> =
-        linkedMapOf()
-
-    if (cube.uv.boxUv != null) {
-        resolvedFaces.forEach { (face, faceUv) ->
-            updatedFaces[face.key] = GeckoGeometryLoader.CubeFaceUv(
-                uv = faceUv.uv,
-                uvSize = faceUv.uvSize,
-                uvRotation = faceUv.rotation
-            )
-        }
-    } else {
-        updatedFaces.putAll(cube.uv.faces)
-    }
-
-    val horizontal = operation == UvGroupOperation.ALIGN_LEFT ||
-            operation == UvGroupOperation.ALIGN_CENTER_X ||
-            operation == UvGroupOperation.ALIGN_RIGHT ||
-            operation == UvGroupOperation.DISTRIBUTE_X
-
-    offsets.forEach { (face, delta) ->
-        if (abs(delta) < 0.0001f) return@forEach
-        val currentFace = updatedFaces[face.key] ?: return@forEach
-
-        updatedFaces[face.key] = currentFace.copy(
-            uv = GeckoGeometryLoader.Vec2(
-                x = currentFace.uv.x + if (horizontal) delta else 0f,
-                y = currentFace.uv.y + if (horizontal) 0f else delta
-            )
-        )
-    }
-
-    return GeckoGeometryLoader.CubeUv(
-        boxUv = null,
-        faces = updatedFaces
-    )
-}
-
-/**
- * Распределяет грани с одинаковым интервалом между bounding boxes.
- */
-private fun distributeUvBounds(
-    bounds: List<UvFaceBounds>,
-    horizontal: Boolean
-): Map<GeckoUvMapper.Face, Float> {
-    if (bounds.size < 3) return emptyMap()
-
-    val sorted = if (horizontal) bounds.sortedBy { it.minU } else bounds.sortedBy { it.minV }
-    val first = sorted.first()
-    val last = sorted.last()
-
-    val firstEnd = if (horizontal) first.maxU else first.maxV
-    val lastStart = if (horizontal) last.minU else last.minV
-
-    val middleSize = sorted.subList(1, sorted.lastIndex).sumOf {
-        if (horizontal) it.width.toDouble() else it.height.toDouble()
-    }.toFloat()
-
-    val gap = (lastStart - firstEnd - middleSize) / (sorted.size - 1).toFloat()
-    val offsets = linkedMapOf<GeckoUvMapper.Face, Float>()
-    var cursor = firstEnd + gap
-
-    for (index in 1 until sorted.lastIndex) {
-        val item = sorted[index]
-        val currentStart = if (horizontal) item.minU else item.minV
-        val extent = if (horizontal) item.width else item.height
-        offsets[item.face] = cursor - currentStart
-        cursor += extent + gap
-    }
-
-    return offsets
 }
 
 /**
