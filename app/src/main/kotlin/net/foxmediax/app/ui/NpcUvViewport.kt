@@ -9,7 +9,9 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -39,8 +41,14 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private const val MAX_UV_TEXTURE_BYTES =
-    64L * 1024L * 1024L
+private const val MAX_UV_TEXTURE_BYTES = 64L * 1024L * 1024L
+
+private const val MIN_UV_SIZE = 0.25f
+private const val MIN_UV_ZOOM = 0.5f
+private const val MAX_UV_ZOOM = 8f
+
+private const val UV_HANDLE_RADIUS = 6f
+private const val UV_HANDLE_HIT_RADIUS = 13f
 
 private data class UvTextureState(
     val image: ImageBitmap? = null,
@@ -81,18 +89,29 @@ private data class UvTextureTransform(
     }
 }
 
+private enum class UvDragMode {
+    NONE,
+    MOVE_FACE,
+    RESIZE_FACE,
+    PAN
+}
+
 /**
  * 2D UV-редактор выбранного куба.
  *
  * Возможности:
  * - отображение PNG-текстуры;
  * - отображение UV-развёртки всех граней;
- * - выбор UV-грани щелчком мыши;
- * - перемещение UV перетаскиванием;
- * - поддержка Box UV;
- * - поддержка отдельных UV-граней;
- * - поддержка отрицательных размеров UV;
- * - автоматическое масштабирование текстуры.
+ * - выбор UV-грани;
+ * - перемещение UV-граней;
+ * - изменение размера UV мышью;
+ * - маркеры изменения размера;
+ * - Box UV и per-face UV;
+ * - сохранение отрицательных UV-размеров;
+ * - сохранение UV-поворотов;
+ * - масштабирование текстуры;
+ * - панорамирование текстуры;
+ * - сброс масштаба и положения.
  *
  * Изменения передаются наружу через onUvChanged.
  */
@@ -118,9 +137,27 @@ fun NpcUvViewport(
         mutableStateOf<GeckoUvMapper.Face?>(null)
     }
 
+    var zoom by remember(
+        textureFile?.absolutePath,
+        textureWidth,
+        textureHeight
+    ) {
+        mutableFloatStateOf(1f)
+    }
+
+    var panOffset by remember(
+        textureFile?.absolutePath,
+        textureWidth,
+        textureHeight
+    ) {
+        mutableStateOf(Offset.Zero)
+    }
+
     val latestCube = rememberUpdatedState(cube)
     val latestTextureState = rememberUpdatedState(textureState)
     val latestOnUvChanged = rememberUpdatedState(onUvChanged)
+    val latestZoom = rememberUpdatedState(zoom)
+    val latestPanOffset = rememberUpdatedState(panOffset)
 
     Column(
         modifier = modifier
@@ -134,7 +171,7 @@ fun NpcUvViewport(
                 RoundedCornerShape(8.dp)
             )
             .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -161,7 +198,7 @@ fun NpcUvViewport(
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(190.dp)
+                .height(125.dp)
                 .clip(RoundedCornerShape(5.dp))
                 .background(StudioColors.Background)
                 .pointerInput(
@@ -171,9 +208,7 @@ fun NpcUvViewport(
                 ) {
                     detectTapGestures(
                         onTap = { position ->
-                            if (
-                                latestTextureState.value.image == null
-                            ) {
+                            if (latestTextureState.value.image == null) {
                                 selectedFace = null
                                 return@detectTapGestures
                             }
@@ -182,7 +217,9 @@ fun NpcUvViewport(
                                 canvasWidth = size.width.toFloat(),
                                 canvasHeight = size.height.toFloat(),
                                 textureWidth = textureWidth,
-                                textureHeight = textureHeight
+                                textureHeight = textureHeight,
+                                zoom = latestZoom.value,
+                                panOffset = latestPanOffset.value
                             ) ?: return@detectTapGestures
 
                             selectedFace = findFaceAt(
@@ -198,80 +235,188 @@ fun NpcUvViewport(
                     textureWidth,
                     textureHeight
                 ) {
+                    var dragMode = UvDragMode.NONE
+
                     var draggingFace: GeckoUvMapper.Face? = null
+                    var draggingBaseCorner: Int? = null
+
+                    var dragStartPosition = Offset.Zero
+                    var dragStartPan = Offset.Zero
 
                     detectDragGestures(
                         onDragStart = { position ->
+                            dragMode = UvDragMode.NONE
                             draggingFace = null
+                            draggingBaseCorner = null
 
-                            if (
-                                latestTextureState.value.image == null
-                            ) {
-                                return@detectDragGestures
-                            }
-
-                            val transform = createUvTransform(
-                                canvasWidth = size.width.toFloat(),
-                                canvasHeight = size.height.toFloat(),
-                                textureWidth = textureWidth,
-                                textureHeight = textureHeight
-                            ) ?: return@detectDragGestures
-
-                            val face = findFaceAt(
-                                position = position,
-                                cube = latestCube.value,
-                                transform = transform
-                            )
-
-                            draggingFace = face
-                            selectedFace = face
-                        },
-                        onDragEnd = {
-                            draggingFace = null
-                        },
-                        onDragCancel = {
-                            draggingFace = null
-                        },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-
-                            val face = draggingFace
-                                ?: return@detectDragGestures
-
-                            if (
-                                latestTextureState.value.image == null
-                            ) {
-                                return@detectDragGestures
-                            }
-
-                            val transform = createUvTransform(
-                                canvasWidth = size.width.toFloat(),
-                                canvasHeight = size.height.toFloat(),
-                                textureWidth = textureWidth,
-                                textureHeight = textureHeight
-                            ) ?: return@detectDragGestures
-
-                            val deltaU =
-                                dragAmount.x / transform.scale
-
-                            val deltaV =
-                                dragAmount.y / transform.scale
-
-                            if (
-                                !deltaU.isFinite() ||
-                                !deltaV.isFinite()
-                            ) {
+                            if (latestTextureState.value.image == null) {
                                 return@detectDragGestures
                             }
 
                             val currentCube = latestCube.value
 
-                            val updatedUv = translateFaceUv(
+                            val transform = createUvTransform(
+                                canvasWidth = size.width.toFloat(),
+                                canvasHeight = size.height.toFloat(),
+                                textureWidth = textureWidth,
+                                textureHeight = textureHeight,
+                                zoom = latestZoom.value,
+                                panOffset = latestPanOffset.value
+                            ) ?: return@detectDragGestures
+
+                            dragStartPosition = position
+                            dragStartPan = latestPanOffset.value
+
+                            // Сначала проверяем маркеры
+                            // выбранной грани.
+                            val activeFace = selectedFace
+
+                            val handleIndex = activeFace?.let {
+                                findHandleAt(
+                                    position = position,
+                                    cube = currentCube,
+                                    face = it,
+                                    transform = transform
+                                )
+                            }
+
+                            if (
+                                activeFace != null &&
+                                handleIndex != null
+                            ) {
+                                val currentFaceUv =
+                                    GeckoUvMapper.resolve(currentCube)
+                                [activeFace]
+                                    ?: return@detectDragGestures
+
+                                draggingFace = activeFace
+
+                                draggingBaseCorner =
+                                    screenCornerToBaseCorner(
+                                        screenCornerIndex = handleIndex,
+                                        rotation = currentFaceUv.rotation
+                                    )
+
+                                dragMode = UvDragMode.RESIZE_FACE
+
+                                return@detectDragGestures
+                            }
+
+                            // Если курсор находится над UV-гранью,
+                            // начинаем её перемещение.
+                            val face = findFaceAt(
+                                position = position,
                                 cube = currentCube,
-                                face = face,
-                                deltaU = deltaU,
-                                deltaV = deltaV
+                                transform = transform
                             )
+
+                            if (face != null) {
+                                selectedFace = face
+                                draggingFace = face
+                                dragMode = UvDragMode.MOVE_FACE
+                            } else {
+                                // Пустая область используется
+                                // для панорамирования текстуры.
+                                dragMode = UvDragMode.PAN
+                            }
+                        },
+                        onDragEnd = {
+                            dragMode = UvDragMode.NONE
+                            draggingFace = null
+                            draggingBaseCorner = null
+                        },
+                        onDragCancel = {
+                            dragMode = UvDragMode.NONE
+                            draggingFace = null
+                            draggingBaseCorner = null
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+
+                            when (dragMode) {
+                                UvDragMode.NONE -> {
+                                    return@detectDragGestures
+                                }
+
+                                UvDragMode.PAN -> {
+                                    val delta = change.position -
+                                            dragStartPosition
+
+                                    panOffset = Offset(
+                                        x = (dragStartPan.x + delta.x)
+                                            .coerceIn(-10000f, 10000f),
+                                        y = (dragStartPan.y + delta.y)
+                                            .coerceIn(-10000f, 10000f)
+                                    )
+
+                                    return@detectDragGestures
+                                }
+
+                                else -> Unit
+                            }
+
+                            val face = draggingFace
+                                ?: return@detectDragGestures
+
+                            if (latestTextureState.value.image == null) {
+                                return@detectDragGestures
+                            }
+
+                            val transform = createUvTransform(
+                                canvasWidth = size.width.toFloat(),
+                                canvasHeight = size.height.toFloat(),
+                                textureWidth = textureWidth,
+                                textureHeight = textureHeight,
+                                zoom = latestZoom.value,
+                                panOffset = latestPanOffset.value
+                            ) ?: return@detectDragGestures
+
+                            val currentCube = latestCube.value
+
+                            val updatedUv = when (dragMode) {
+                                UvDragMode.MOVE_FACE -> {
+                                    val deltaU =
+                                        dragAmount.x / transform.scale
+
+                                    val deltaV =
+                                        dragAmount.y / transform.scale
+
+                                    if (
+                                        !deltaU.isFinite() ||
+                                        !deltaV.isFinite()
+                                    ) {
+                                        return@detectDragGestures
+                                    }
+
+                                    translateFaceUv(
+                                        cube = currentCube,
+                                        face = face,
+                                        deltaU = deltaU,
+                                        deltaV = deltaV
+                                    )
+                                }
+
+                                UvDragMode.RESIZE_FACE -> {
+                                    val baseCorner =
+                                        draggingBaseCorner
+                                            ?: return@detectDragGestures
+
+                                    val targetUv = transform.toUv(
+                                        change.position
+                                    )
+
+                                    resizeFaceUv(
+                                        cube = currentCube,
+                                        face = face,
+                                        baseCornerIndex = baseCorner,
+                                        targetUv = targetUv
+                                    )
+                                }
+
+                                else -> {
+                                    return@detectDragGestures
+                                }
+                            }
 
                             if (updatedUv != currentCube.uv) {
                                 latestOnUvChanged.value(updatedUv)
@@ -291,9 +436,12 @@ fun NpcUvViewport(
                 canvasWidth = size.width,
                 canvasHeight = size.height,
                 textureWidth = textureWidth,
-                textureHeight = textureHeight
+                textureHeight = textureHeight,
+                zoom = zoom,
+                panOffset = panOffset
             ) ?: return@Canvas
 
+            // PNG-текстура.
             drawImage(
                 image = image,
                 srcOffset = IntOffset.Zero,
@@ -313,7 +461,11 @@ fun NpcUvViewport(
                         .roundToInt()
                         .coerceAtLeast(1)
                 ),
-                filterQuality = FilterQuality.None
+                filterQuality = if (zoom >= 1f) {
+                    FilterQuality.None
+                } else {
+                    FilterQuality.Low
+                }
             )
 
             // Сетка текстуры.
@@ -324,7 +476,7 @@ fun NpcUvViewport(
                 alpha = 0.45f
             )
 
-            if (textureWidth <= 1024) {
+            if (textureWidth <= 1024 && transform.scale >= 0.15f) {
                 for (u in 16..textureWidth step 16) {
                     val x = transform.offsetX +
                             u * transform.scale
@@ -345,7 +497,7 @@ fun NpcUvViewport(
                 }
             }
 
-            if (textureHeight <= 1024) {
+            if (textureHeight <= 1024 && transform.scale >= 0.15f) {
                 for (v in 16..textureHeight step 16) {
                     val y = transform.offsetY +
                             v * transform.scale
@@ -388,9 +540,7 @@ fun NpcUvViewport(
             )
 
             for ((face, faceUv) in resolvedFaces) {
-                val uvCorners = GeckoUvMapper.corners(
-                    faceUv
-                )
+                val uvCorners = GeckoUvMapper.corners(faceUv)
 
                 if (uvCorners.size != 4) {
                     continue
@@ -442,46 +592,94 @@ fun NpcUvViewport(
                         width = if (isSelected) 2.5f else 1.5f
                     )
                 )
+
+                // Маркеры изменения размера
+                // рисуются только у выбранной грани.
+                if (isSelected) {
+                    for (corner in screenCorners) {
+                        drawCircle(
+                            color = Color(0xFFFFD166),
+                            radius = UV_HANDLE_RADIUS + 1.5f,
+                            center = corner
+                        )
+
+                        drawCircle(
+                            color = Color(0xFF24232E),
+                            radius = UV_HANDLE_RADIUS - 1f,
+                            center = corner
+                        )
+                    }
+                }
             }
         }
 
-        val selectedFaceText = selectedFace?.let {
-            "Выбрана грань: ${faceLabel(it)}"
-        } ?: "Выбери UV-грань щелчком мыши."
+        // Управление масштабом.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                "${(zoom * 100f).roundToInt()}%",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
 
-        Text(
-            selectedFaceText,
-            color = StudioColors.AccentHover,
-            style = MaterialTheme.typography.labelSmall
-        )
+            Slider(
+                value = zoom,
+                onValueChange = {
+                    zoom = it.coerceIn(
+                        MIN_UV_ZOOM,
+                        MAX_UV_ZOOM
+                    )
+                },
+                valueRange = MIN_UV_ZOOM..MAX_UV_ZOOM,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+            )
 
-        Text(
-            "Перетаскивай рамку, чтобы переместить UV. Размеры меняются в инспекторе.",
-            color = StudioColors.TextMuted,
-            style = MaterialTheme.typography.labelSmall
-        )
-
-        when {
-            textureState.loading -> {
-                Text(
-                    "Загрузка текстуры...",
-                    color = StudioColors.TextMuted,
-                    style = MaterialTheme.typography.labelSmall
+            TextButton(
+                onClick = {
+                    zoom = 1f
+                    panOffset = Offset.Zero
+                },
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
                 )
-            }
-
-            textureState.message != null -> {
+            ) {
                 Text(
-                    textureState.message,
-                    color = if (textureState.isError) {
-                        StudioColors.Error
-                    } else {
-                        StudioColors.TextMuted
-                    },
+                    "Сброс",
                     style = MaterialTheme.typography.labelSmall
                 )
             }
         }
+
+        val faceStatus = selectedFace?.let {
+            "Грань: ${faceLabel(it)}"
+        } ?: "Выбери грань щелчком мыши."
+
+        val footerMessage = when {
+            textureState.loading -> "Загрузка текстуры..."
+
+            textureState.message != null ->
+                textureState.message
+
+            else ->
+                "$faceStatus Перетаскивай грань или маркеры. Пустая область — перемещение."
+        }
+
+        Text(
+            footerMessage,
+            color = when {
+                textureState.isError -> StudioColors.Error
+                selectedFace != null -> StudioColors.AccentHover
+                else -> StudioColors.TextMuted
+            },
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 2
+        )
     }
 }
 
@@ -575,13 +773,16 @@ private fun rememberUvTextureState(
 }
 
 /**
- * Рассчитывает масштабирование текстуры с сохранением пропорций.
+ * Рассчитывает масштабирование текстуры
+ * с сохранением пропорций.
  */
 private fun createUvTransform(
     canvasWidth: Float,
     canvasHeight: Float,
     textureWidth: Int,
-    textureHeight: Int
+    textureHeight: Int,
+    zoom: Float,
+    panOffset: Offset
 ): UvTextureTransform? {
     if (
         canvasWidth <= 0f ||
@@ -592,10 +793,12 @@ private fun createUvTransform(
         return null
     }
 
-    val scale = min(
+    val fitScale = min(
         canvasWidth / textureWidth,
         canvasHeight / textureHeight
     )
+
+    val scale = fitScale * zoom
 
     if (!scale.isFinite() || scale <= 0f) {
         return null
@@ -606,15 +809,17 @@ private fun createUvTransform(
 
     return UvTextureTransform(
         scale = scale,
-        offsetX = (canvasWidth - displayWidth) * 0.5f,
-        offsetY = (canvasHeight - displayHeight) * 0.5f,
+        offsetX = (canvasWidth - displayWidth) * 0.5f +
+                panOffset.x,
+        offsetY = (canvasHeight - displayHeight) * 0.5f +
+                panOffset.y,
         textureWidth = textureWidth,
         textureHeight = textureHeight
     )
 }
 
 /**
- * Находит UV-грань, находящуюся под курсором.
+ * Находит UV-грань под курсором.
  *
  * При пересечении нескольких UV-областей выбирается
  * самая маленькая область.
@@ -640,6 +845,61 @@ private fun findFaceAt(
     return candidates.minByOrNull {
         it.second
     }?.first
+}
+
+/**
+ * Находит маркер изменения размера выбранной грани.
+ *
+ * Возвращается индекс экранного угла.
+ */
+private fun findHandleAt(
+    position: Offset,
+    cube: GeckoGeometryLoader.Cube,
+    face: GeckoUvMapper.Face,
+    transform: UvTextureTransform
+): Int? {
+    val faceUv = GeckoUvMapper.resolve(cube)[face]
+        ?: return null
+
+    val corners = GeckoUvMapper.corners(faceUv)
+
+    val maximumDistanceSquared =
+        UV_HANDLE_HIT_RADIUS * UV_HANDLE_HIT_RADIUS
+
+    return corners.mapIndexedNotNull { index, uv ->
+        val screen = transform.toScreen(uv)
+
+        val dx = position.x - screen.x
+        val dy = position.y - screen.y
+
+        val distanceSquared = dx * dx + dy * dy
+
+        if (distanceSquared <= maximumDistanceSquared) {
+            index to distanceSquared
+        } else {
+            null
+        }
+    }.minByOrNull {
+        it.second
+    }?.first
+}
+
+/**
+ * Преобразует индекс экранного угла
+ * в индекс исходного угла до UV-поворота.
+ */
+private fun screenCornerToBaseCorner(
+    screenCornerIndex: Int,
+    rotation: Int
+): Int {
+    val rotationOffset = when (rotation) {
+        90 -> 3
+        180 -> 2
+        270 -> 1
+        else -> 0
+    }
+
+    return (screenCornerIndex + rotationOffset) % 4
 }
 
 /**
@@ -743,6 +1003,191 @@ private fun translateFaceUv(
     return uv.copy(
         faces = updatedFaces
     )
+}
+
+/**
+ * Изменяет размер UV выбранной грани.
+ *
+ * Для Box UV выполняется преобразование всей развёртки
+ * в per-face UV. Координаты остальных граней сохраняются.
+ */
+private fun resizeFaceUv(
+    cube: GeckoGeometryLoader.Cube,
+    face: GeckoUvMapper.Face,
+    baseCornerIndex: Int,
+    targetUv: GeckoGeometryLoader.Vec2
+): GeckoGeometryLoader.CubeUv {
+    val resolvedFaces = GeckoUvMapper.resolve(cube)
+
+    val currentFace = resolvedFaces[face]
+        ?: return cube.uv
+
+    val resizedFace = resizeFaceRectangle(
+        faceUv = currentFace,
+        baseCornerIndex = baseCornerIndex,
+        targetUv = targetUv
+    )
+
+    val updatedFaces = if (cube.uv.boxUv != null) {
+        // Box UV разворачиваем в отдельные UV каждой грани.
+        // Используем уже разрешённые координаты Mapper,
+        // поэтому сохраняется текущая зеркальность.
+        resolvedFaces.mapValues { (_, faceUv) ->
+            GeckoGeometryLoader.CubeFaceUv(
+                uv = faceUv.uv,
+                uvSize = faceUv.uvSize,
+                uvRotation = faceUv.rotation
+            )
+        }.toMutableMap()
+    } else {
+        cube.uv.faces.toMutableMap()
+    }
+
+    updatedFaces[face.key] = resizedFace
+
+    return GeckoGeometryLoader.CubeUv(
+        boxUv = null,
+        faces = updatedFaces
+    )
+}
+
+/**
+ * Пересчитывает прямоугольную UV-грань.
+ *
+ * Противоположный угол остаётся неподвижным.
+ * Знак исходных размеров сохраняется.
+ * Размер не может стать меньше MIN_UV_SIZE.
+ */
+private fun resizeFaceRectangle(
+    faceUv: GeckoUvMapper.FaceUv,
+    baseCornerIndex: Int,
+    targetUv: GeckoGeometryLoader.Vec2
+): GeckoGeometryLoader.CubeFaceUv {
+    val originalU = faceUv.uv.x
+    val originalV = faceUv.uv.y
+
+    val originalWidth = faceUv.uvSize.x
+    val originalHeight = faceUv.uvSize.y
+
+    val baseCorners = listOf(
+        GeckoGeometryLoader.Vec2(
+            originalU,
+            originalV + originalHeight
+        ),
+        GeckoGeometryLoader.Vec2(
+            originalU + originalWidth,
+            originalV + originalHeight
+        ),
+        GeckoGeometryLoader.Vec2(
+            originalU + originalWidth,
+            originalV
+        ),
+        GeckoGeometryLoader.Vec2(
+            originalU,
+            originalV
+        )
+    )
+
+    val oppositeCorner = baseCorners[
+        (baseCornerIndex + 2) % 4
+    ]
+
+    var newU = originalU
+    var newV = originalV
+    var newWidth = originalWidth
+    var newHeight = originalHeight
+
+    when (baseCornerIndex) {
+        0 -> {
+            newU = targetUv.x
+            newV = oppositeCorner.y
+
+            newWidth = signedMinimumSize(
+                oppositeCorner.x - targetUv.x,
+                originalWidth
+            )
+
+            newHeight = signedMinimumSize(
+                targetUv.y - oppositeCorner.y,
+                originalHeight
+            )
+        }
+
+        1 -> {
+            newU = oppositeCorner.x
+            newV = oppositeCorner.y
+
+            newWidth = signedMinimumSize(
+                targetUv.x - oppositeCorner.x,
+                originalWidth
+            )
+
+            newHeight = signedMinimumSize(
+                targetUv.y - oppositeCorner.y,
+                originalHeight
+            )
+        }
+
+        2 -> {
+            newU = oppositeCorner.x
+            newV = targetUv.y
+
+            newWidth = signedMinimumSize(
+                targetUv.x - oppositeCorner.x,
+                originalWidth
+            )
+
+            newHeight = signedMinimumSize(
+                oppositeCorner.y - targetUv.y,
+                originalHeight
+            )
+        }
+
+        3 -> {
+            newU = targetUv.x
+            newV = targetUv.y
+
+            newWidth = signedMinimumSize(
+                oppositeCorner.x - targetUv.x,
+                originalWidth
+            )
+
+            newHeight = signedMinimumSize(
+                oppositeCorner.y - targetUv.y,
+                originalHeight
+            )
+        }
+    }
+
+    return GeckoGeometryLoader.CubeFaceUv(
+        uv = GeckoGeometryLoader.Vec2(
+            x = newU,
+            y = newV
+        ),
+        uvSize = GeckoGeometryLoader.Vec2(
+            x = newWidth,
+            y = newHeight
+        ),
+        uvRotation = faceUv.rotation
+    )
+}
+
+/**
+ * Сохраняет знак размера и не позволяет сделать
+ * его нулевым или слишком маленьким.
+ */
+private fun signedMinimumSize(
+    value: Float,
+    originalValue: Float
+): Float {
+    val magnitude = abs(value)
+        .coerceAtLeast(MIN_UV_SIZE)
+
+    return if (originalValue < 0f) {
+        -magnitude
+    } else {
+        magnitude
+    }
 }
 
 private fun faceLabel(
