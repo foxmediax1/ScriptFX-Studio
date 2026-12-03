@@ -37,7 +37,6 @@ import org.jetbrains.skia.Image
 import java.io.File
 import java.io.IOException
 import kotlin.math.abs
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -110,7 +109,9 @@ private enum class UvDragMode {
  * - UV-повороты;
  * - масштабирование текстуры;
  * - панорамирование;
- * - сброс масштаба и положения.
+ * - сброс масштаба и положения;
+ * - множественное выделение UV-граней;
+ * - совместное перемещение выбранных граней.
  */
 @Composable
 fun NpcUvViewport(
@@ -125,7 +126,16 @@ fun NpcUvViewport(
         textureFile = textureFile
     )
 
-    var selectedFace by remember(
+    var selectedFaces by remember(
+        textureFile?.absolutePath,
+        cube.sourceIndex,
+        cube.origin,
+        cube.size
+    ) {
+        mutableStateOf<Set<GeckoUvMapper.Face>>(emptySet())
+    }
+
+    var activeFace by remember(
         textureFile?.absolutePath,
         cube.sourceIndex,
         cube.origin,
@@ -155,6 +165,8 @@ fun NpcUvViewport(
     val latestOnUvChanged = rememberUpdatedState(onUvChanged)
     val latestZoom = rememberUpdatedState(zoom)
     val latestPanOffset = rememberUpdatedState(panOffset)
+    val latestSelectedFaces = rememberUpdatedState(selectedFaces)
+    val latestActiveFace = rememberUpdatedState(activeFace)
 
     Column(
         modifier = modifier
@@ -206,7 +218,6 @@ fun NpcUvViewport(
                     detectTapGestures(
                         onTap = { position ->
                             if (latestTextureState.value.image == null) {
-                                selectedFace = null
                                 return@detectTapGestures
                             }
 
@@ -219,11 +230,28 @@ fun NpcUvViewport(
                                 panOffset = latestPanOffset.value
                             ) ?: return@detectTapGestures
 
-                            selectedFace = findFaceAt(
+                            val tappedFace = findFaceAt(
                                 position = position,
                                 cube = latestCube.value,
                                 transform = transform
-                            )
+                            ) ?: return@detectTapGestures
+
+                            // Щелчок переключает грань
+                            // в групповом выделении.
+                            val nextSelection =
+                                latestSelectedFaces.value.toMutableSet()
+
+                            if (!nextSelection.add(tappedFace)) {
+                                nextSelection.remove(tappedFace)
+                            }
+
+                            selectedFaces = nextSelection.toSet()
+
+                            activeFace = if (tappedFace in nextSelection) {
+                                tappedFace
+                            } else {
+                                nextSelection.lastOrNull()
+                            }
                         }
                     )
                 }
@@ -235,6 +263,7 @@ fun NpcUvViewport(
                     var dragMode = UvDragMode.NONE
 
                     var draggingFace: GeckoUvMapper.Face? = null
+                    var draggingFaces: Set<GeckoUvMapper.Face> = emptySet()
                     var draggingBaseCorner: Int? = null
 
                     var dragStartPosition = Offset.Zero
@@ -244,6 +273,7 @@ fun NpcUvViewport(
                         onDragStart = { position ->
                             dragMode = UvDragMode.NONE
                             draggingFace = null
+                            draggingFaces = emptySet()
                             draggingBaseCorner = null
 
                             if (latestTextureState.value.image == null) {
@@ -264,26 +294,35 @@ fun NpcUvViewport(
                             dragStartPosition = position
                             dragStartPan = latestPanOffset.value
 
-                            // Сначала проверяем маркеры выбранной грани.
-                            val activeFace = selectedFace
+                            // Маркеры доступны, когда выбрана одна грань.
+                            val currentActiveFace = latestActiveFace.value
+                            val currentSelection = latestSelectedFaces.value
 
-                            val handleIndex = activeFace?.let { face ->
-                                findHandleAt(
-                                    position = position,
-                                    cube = currentCube,
-                                    face = face,
-                                    transform = transform
-                                )
-                            }
+                            val handleIndex =
+                                if (currentSelection.size == 1) {
+                                    currentActiveFace?.let { face ->
+                                        findHandleAt(
+                                            position = position,
+                                            cube = currentCube,
+                                            face = face,
+                                            transform = transform
+                                        )
+                                    }
+                                } else {
+                                    null
+                                }
 
-                            if (activeFace != null && handleIndex != null) {
-                                // Получаем именно FaceUv, а не всю карту.
+                            if (
+                                currentActiveFace != null &&
+                                handleIndex != null
+                            ) {
                                 val currentFaceUv = GeckoUvMapper
                                     .resolve(currentCube)
-                                    .get(activeFace)
+                                    .get(currentActiveFace)
                                     ?: return@detectDragGestures
 
-                                draggingFace = activeFace
+                                draggingFace = currentActiveFace
+                                draggingFaces = setOf(currentActiveFace)
 
                                 draggingBaseCorner = screenCornerToBaseCorner(
                                     screenCornerIndex = handleIndex,
@@ -303,7 +342,20 @@ fun NpcUvViewport(
                             )
 
                             if (face != null) {
-                                selectedFace = face
+                                val currentSelection =
+                                    latestSelectedFaces.value
+
+                                if (face !in currentSelection) {
+                                    // Новая грань заменяет прежнюю группу.
+                                    selectedFaces = setOf(face)
+                                    activeFace = face
+                                    draggingFaces = setOf(face)
+                                } else {
+                                    // Перетаскивание члена группы перемещает группу.
+                                    activeFace = face
+                                    draggingFaces = currentSelection
+                                }
+
                                 draggingFace = face
                                 dragMode = UvDragMode.MOVE_FACE
                             } else {
@@ -313,11 +365,13 @@ fun NpcUvViewport(
                         onDragEnd = {
                             dragMode = UvDragMode.NONE
                             draggingFace = null
+                            draggingFaces = emptySet()
                             draggingBaseCorner = null
                         },
                         onDragCancel = {
                             dragMode = UvDragMode.NONE
                             draggingFace = null
+                            draggingFaces = emptySet()
                             draggingBaseCorner = null
                         },
                         onDrag = { change, dragAmount ->
@@ -378,9 +432,11 @@ fun NpcUvViewport(
                                         return@detectDragGestures
                                     }
 
-                                    translateFaceUv(
+                                    translateFacesUv(
                                         cube = currentCube,
-                                        face = face,
+                                        faces = draggingFaces.ifEmpty {
+                                            setOf(face)
+                                        },
                                         deltaU = deltaU,
                                         deltaV = deltaV
                                     )
@@ -555,31 +611,36 @@ fun NpcUvViewport(
                     close()
                 }
 
-                val isSelected = face == selectedFace
+                val isSelected = face in selectedFaces
+                val isActive = face == activeFace
 
                 drawPath(
                     path = path,
-                    color = if (isSelected) {
-                        Color(0x665E55E8)
-                    } else {
-                        Color(0x443A91D0)
+                    color = when {
+                        isActive -> Color(0x665E55E8)
+                        isSelected -> Color(0x554D46C8)
+                        else -> Color(0x443A91D0)
                     }
                 )
 
                 drawPath(
                     path = path,
-                    color = if (isSelected) {
-                        Color(0xFFFFD166)
-                    } else {
-                        Color(0xFF58B7EF)
+                    color = when {
+                        isActive -> Color(0xFFFFD166)
+                        isSelected -> Color(0xFFB79CFF)
+                        else -> Color(0xFF58B7EF)
                     },
                     style = Stroke(
-                        width = if (isSelected) 2.5f else 1.5f
+                        width = when {
+                            isActive -> 2.5f
+                            isSelected -> 2f
+                            else -> 1.5f
+                        }
                     )
                 )
 
-                // Маркеры изменения размера выбранной грани.
-                if (isSelected) {
+                // Маркеры доступны только для единственной активной грани.
+                if (isActive && selectedFaces.size == 1) {
                     for (corner in screenCorners) {
                         drawCircle(
                             color = Color(0xFFFFD166),
@@ -594,6 +655,55 @@ fun NpcUvViewport(
                         )
                     }
                 }
+            }
+        }
+
+        // Управление групповым выделением.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                "Граней: ${selectedFaces.size}/${GeckoUvMapper.resolve(cube).size}",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.weight(1f)
+            )
+
+            TextButton(
+                onClick = {
+                    val allFaces = GeckoUvMapper.resolve(cube).keys.toSet()
+                    selectedFaces = allFaces
+                    activeFace = allFaces.lastOrNull()
+                },
+                enabled = selectedFaces.size != GeckoUvMapper.resolve(cube).size,
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    "Все",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            TextButton(
+                onClick = {
+                    selectedFaces = emptySet()
+                    activeFace = null
+                },
+                enabled = selectedFaces.isNotEmpty(),
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    "Снять",
+                    style = MaterialTheme.typography.labelSmall
+                )
             }
         }
 
@@ -640,19 +750,26 @@ fun NpcUvViewport(
             }
         }
 
-        val faceStatus = selectedFace?.let {
-            "Грань: ${faceLabel(it)}"
-        } ?: "Выбери грань щелчком мыши."
+        val faceStatus = when {
+            selectedFaces.size > 1 ->
+                "Выделено граней: ${selectedFaces.size}."
+
+            activeFace != null ->
+                "Грань: ${faceLabel(activeFace!!)}."
+
+            else ->
+                "Щёлкай по граням, чтобы добавлять их в выделение."
+        }
 
         Text(
             when {
                 textureState.loading -> "Загрузка текстуры..."
                 textureState.message != null -> textureState.message
-                else -> "$faceStatus Перетаскивай грань или маркеры. Пустая область — перемещение."
+                else -> "$faceStatus Перетаскивание перемещает группу. У одной грани доступны маркеры размера."
             },
             color = when {
                 textureState.isError -> StudioColors.Error
-                selectedFace != null -> StudioColors.AccentHover
+                selectedFaces.isNotEmpty() -> StudioColors.AccentHover
                 else -> StudioColors.TextMuted
             },
             style = MaterialTheme.typography.labelSmall,
@@ -979,6 +1096,79 @@ private fun translateFaceUv(
 }
 
 /**
+ * Перемещает набор UV-граней.
+ *
+ * Для Box UV:
+ * - одиночный выбор сохраняет старое поведение и перемещает весь Box;
+ * - выбор всех граней также перемещает весь Box;
+ * - частичное групповое выделение преобразует Box UV
+ *   в per-face UV и перемещает только выбранные грани.
+ *
+ * Для per-face UV перемещаются только выбранные грани.
+ */
+private fun translateFacesUv(
+    cube: GeckoGeometryLoader.Cube,
+    faces: Set<GeckoUvMapper.Face>,
+    deltaU: Float,
+    deltaV: Float
+): GeckoGeometryLoader.CubeUv {
+    if (faces.isEmpty()) {
+        return cube.uv
+    }
+
+    val resolvedFaces = GeckoUvMapper.resolve(cube)
+    val boxUv = cube.uv.boxUv
+
+    if (
+        boxUv != null &&
+        (
+                faces.size == 1 ||
+                        faces.containsAll(resolvedFaces.keys)
+                )
+    ) {
+        return translateFaceUv(
+            cube = cube,
+            face = faces.first(),
+            deltaU = deltaU,
+            deltaV = deltaV
+        )
+    }
+
+    val updatedFaces: MutableMap<String, GeckoGeometryLoader.CubeFaceUv> =
+        linkedMapOf()
+
+    if (boxUv != null) {
+        resolvedFaces.forEach { (face, faceUv) ->
+            updatedFaces[face.key] =
+                GeckoGeometryLoader.CubeFaceUv(
+                    uv = faceUv.uv,
+                    uvSize = faceUv.uvSize,
+                    uvRotation = faceUv.rotation
+                )
+        }
+    } else {
+        updatedFaces.putAll(cube.uv.faces)
+    }
+
+    faces.forEach { face ->
+        val currentFace = updatedFaces[face.key]
+            ?: return@forEach
+
+        updatedFaces[face.key] = currentFace.copy(
+            uv = GeckoGeometryLoader.Vec2(
+                x = currentFace.uv.x + deltaU,
+                y = currentFace.uv.y + deltaV
+            )
+        )
+    }
+
+    return GeckoGeometryLoader.CubeUv(
+        boxUv = null,
+        faces = updatedFaces
+    )
+}
+
+/**
  * Изменяет размер UV выбранной грани.
  *
  * Box UV преобразуется в отдельные UV-граням.
@@ -1002,14 +1192,10 @@ private fun resizeFaceUv(
         targetUv = targetUv
     )
 
-    // Явно задаём тип String -> CubeFaceUv.
-    // Это предотвращает конфликт типов ключей Face и String.
     val updatedFaces: MutableMap<String, GeckoGeometryLoader.CubeFaceUv> =
         linkedMapOf()
 
     if (cube.uv.boxUv != null) {
-        // Преобразуем Box UV в отдельные UV каждой грани.
-        // GeckoUvMapper уже учитывает зеркальность куба.
         resolvedFaces.forEach { (resolvedFace, faceUv) ->
             updatedFaces[resolvedFace.key] =
                 GeckoGeometryLoader.CubeFaceUv(
