@@ -99,21 +99,18 @@ private enum class UvDragMode {
 /**
  * 2D UV-редактор выбранного куба.
  *
- * Возможности:
+ * Поддерживает:
  * - отображение PNG-текстуры;
- * - отображение UV-развёртки всех граней;
- * - выбор UV-грани;
+ * - выбор UV-граней;
  * - перемещение UV-граней;
- * - изменение размера UV мышью;
+ * - изменение размеров UV мышью;
  * - маркеры изменения размера;
  * - Box UV и per-face UV;
- * - сохранение отрицательных UV-размеров;
- * - сохранение UV-поворотов;
+ * - отрицательные UV-размеры;
+ * - UV-повороты;
  * - масштабирование текстуры;
- * - панорамирование текстуры;
+ * - панорамирование;
  * - сброс масштаба и положения.
- *
- * Изменения передаются наружу через onUvChanged.
  */
 @Composable
 fun NpcUvViewport(
@@ -267,43 +264,38 @@ fun NpcUvViewport(
                             dragStartPosition = position
                             dragStartPan = latestPanOffset.value
 
-                            // Сначала проверяем маркеры
-                            // выбранной грани.
+                            // Сначала проверяем маркеры выбранной грани.
                             val activeFace = selectedFace
 
-                            val handleIndex = activeFace?.let {
+                            val handleIndex = activeFace?.let { face ->
                                 findHandleAt(
                                     position = position,
                                     cube = currentCube,
-                                    face = it,
+                                    face = face,
                                     transform = transform
                                 )
                             }
 
-                            if (
-                                activeFace != null &&
-                                handleIndex != null
-                            ) {
-                                val currentFaceUv =
-                                    GeckoUvMapper.resolve(currentCube)
-                                [activeFace]
+                            if (activeFace != null && handleIndex != null) {
+                                // Получаем именно FaceUv, а не всю карту.
+                                val currentFaceUv = GeckoUvMapper
+                                    .resolve(currentCube)
+                                    .get(activeFace)
                                     ?: return@detectDragGestures
 
                                 draggingFace = activeFace
 
-                                draggingBaseCorner =
-                                    screenCornerToBaseCorner(
-                                        screenCornerIndex = handleIndex,
-                                        rotation = currentFaceUv.rotation
-                                    )
+                                draggingBaseCorner = screenCornerToBaseCorner(
+                                    screenCornerIndex = handleIndex,
+                                    rotation = currentFaceUv.rotation
+                                )
 
                                 dragMode = UvDragMode.RESIZE_FACE
 
                                 return@detectDragGestures
                             }
 
-                            // Если курсор находится над UV-гранью,
-                            // начинаем её перемещение.
+                            // Если курсор над гранью — начинаем перемещение.
                             val face = findFaceAt(
                                 position = position,
                                 cube = currentCube,
@@ -315,8 +307,6 @@ fun NpcUvViewport(
                                 draggingFace = face
                                 dragMode = UvDragMode.MOVE_FACE
                             } else {
-                                // Пустая область используется
-                                // для панорамирования текстуры.
                                 dragMode = UvDragMode.PAN
                             }
                         },
@@ -441,7 +431,6 @@ fun NpcUvViewport(
                 panOffset = panOffset
             ) ?: return@Canvas
 
-            // PNG-текстура.
             drawImage(
                 image = image,
                 srcOffset = IntOffset.Zero,
@@ -534,7 +523,7 @@ fun NpcUvViewport(
                 )
             )
 
-            // Все UV-грани текущего куба.
+            // UV-грани текущего куба.
             val resolvedFaces = GeckoUvMapper.resolve(
                 latestCube.value
             )
@@ -568,33 +557,28 @@ fun NpcUvViewport(
 
                 val isSelected = face == selectedFace
 
-                val fillColor = if (isSelected) {
-                    Color(0x665E55E8)
-                } else {
-                    Color(0x443A91D0)
-                }
-
-                val borderColor = if (isSelected) {
-                    Color(0xFFFFD166)
-                } else {
-                    Color(0xFF58B7EF)
-                }
-
                 drawPath(
                     path = path,
-                    color = fillColor
+                    color = if (isSelected) {
+                        Color(0x665E55E8)
+                    } else {
+                        Color(0x443A91D0)
+                    }
                 )
 
                 drawPath(
                     path = path,
-                    color = borderColor,
+                    color = if (isSelected) {
+                        Color(0xFFFFD166)
+                    } else {
+                        Color(0xFF58B7EF)
+                    },
                     style = Stroke(
                         width = if (isSelected) 2.5f else 1.5f
                     )
                 )
 
-                // Маркеры изменения размера
-                // рисуются только у выбранной грани.
+                // Маркеры изменения размера выбранной грани.
                 if (isSelected) {
                     for (corner in screenCorners) {
                         drawCircle(
@@ -660,18 +644,12 @@ fun NpcUvViewport(
             "Грань: ${faceLabel(it)}"
         } ?: "Выбери грань щелчком мыши."
 
-        val footerMessage = when {
-            textureState.loading -> "Загрузка текстуры..."
-
-            textureState.message != null ->
-                textureState.message
-
-            else ->
-                "$faceStatus Перетаскивай грань или маркеры. Пустая область — перемещение."
-        }
-
         Text(
-            footerMessage,
+            when {
+                textureState.loading -> "Загрузка текстуры..."
+                textureState.message != null -> textureState.message
+                else -> "$faceStatus Перетаскивай грань или маркеры. Пустая область — перемещение."
+            },
             color = when {
                 textureState.isError -> StudioColors.Error
                 selectedFace != null -> StudioColors.AccentHover
@@ -684,7 +662,7 @@ fun NpcUvViewport(
 }
 
 /**
- * Загружает PNG асинхронно, не блокируя UI.
+ * Асинхронно загружает PNG.
  */
 @Composable
 private fun rememberUvTextureState(
@@ -820,9 +798,6 @@ private fun createUvTransform(
 
 /**
  * Находит UV-грань под курсором.
- *
- * При пересечении нескольких UV-областей выбирается
- * самая маленькая область.
  */
 private fun findFaceAt(
     position: Offset,
@@ -849,8 +824,6 @@ private fun findFaceAt(
 
 /**
  * Находит маркер изменения размера выбранной грани.
- *
- * Возвращается индекс экранного угла.
  */
 private fun findHandleAt(
     position: Offset,
@@ -858,7 +831,8 @@ private fun findHandleAt(
     face: GeckoUvMapper.Face,
     transform: UvTextureTransform
 ): Int? {
-    val faceUv = GeckoUvMapper.resolve(cube)[face]
+    val faceUv = GeckoUvMapper.resolve(cube)
+        .get(face)
         ?: return null
 
     val corners = GeckoUvMapper.corners(faceUv)
@@ -975,7 +949,6 @@ private fun translateFaceUv(
     deltaV: Float
 ): GeckoGeometryLoader.CubeUv {
     val uv = cube.uv
-
     val boxUv = uv.boxUv
 
     if (boxUv != null) {
@@ -1008,8 +981,8 @@ private fun translateFaceUv(
 /**
  * Изменяет размер UV выбранной грани.
  *
- * Для Box UV выполняется преобразование всей развёртки
- * в per-face UV. Координаты остальных граней сохраняются.
+ * Box UV преобразуется в отдельные UV-граням.
+ * Координаты остальных граней сохраняются.
  */
 private fun resizeFaceUv(
     cube: GeckoGeometryLoader.Cube,
@@ -1019,7 +992,8 @@ private fun resizeFaceUv(
 ): GeckoGeometryLoader.CubeUv {
     val resolvedFaces = GeckoUvMapper.resolve(cube)
 
-    val currentFace = resolvedFaces[face]
+    val currentFace = resolvedFaces
+        .get(face)
         ?: return cube.uv
 
     val resizedFace = resizeFaceRectangle(
@@ -1028,19 +1002,24 @@ private fun resizeFaceUv(
         targetUv = targetUv
     )
 
-    val updatedFaces = if (cube.uv.boxUv != null) {
-        // Box UV разворачиваем в отдельные UV каждой грани.
-        // Используем уже разрешённые координаты Mapper,
-        // поэтому сохраняется текущая зеркальность.
-        resolvedFaces.mapValues { (_, faceUv) ->
-            GeckoGeometryLoader.CubeFaceUv(
-                uv = faceUv.uv,
-                uvSize = faceUv.uvSize,
-                uvRotation = faceUv.rotation
-            )
-        }.toMutableMap()
+    // Явно задаём тип String -> CubeFaceUv.
+    // Это предотвращает конфликт типов ключей Face и String.
+    val updatedFaces: MutableMap<String, GeckoGeometryLoader.CubeFaceUv> =
+        linkedMapOf()
+
+    if (cube.uv.boxUv != null) {
+        // Преобразуем Box UV в отдельные UV каждой грани.
+        // GeckoUvMapper уже учитывает зеркальность куба.
+        resolvedFaces.forEach { (resolvedFace, faceUv) ->
+            updatedFaces[resolvedFace.key] =
+                GeckoGeometryLoader.CubeFaceUv(
+                    uv = faceUv.uv,
+                    uvSize = faceUv.uvSize,
+                    uvRotation = faceUv.rotation
+                )
+        }
     } else {
-        cube.uv.faces.toMutableMap()
+        updatedFaces.putAll(cube.uv.faces)
     }
 
     updatedFaces[face.key] = resizedFace
@@ -1056,7 +1035,6 @@ private fun resizeFaceUv(
  *
  * Противоположный угол остаётся неподвижным.
  * Знак исходных размеров сохраняется.
- * Размер не может стать меньше MIN_UV_SIZE.
  */
 private fun resizeFaceRectangle(
     faceUv: GeckoUvMapper.FaceUv,
@@ -1173,8 +1151,8 @@ private fun resizeFaceRectangle(
 }
 
 /**
- * Сохраняет знак размера и не позволяет сделать
- * его нулевым или слишком маленьким.
+ * Сохраняет знак размера и не позволяет
+ * сделать его нулевым или слишком маленьким.
  */
 private fun signedMinimumSize(
     value: Float,
