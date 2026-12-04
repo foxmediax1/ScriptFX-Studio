@@ -123,8 +123,6 @@ class GeckoUvMultiCubeEditorTest {
             deltaV = 6f
         )
 
-        // Одиночное выделение Box UV сохраняет формат Box UV
-        // и перемещает развёртку соответствующего куба.
         assertEquals(
             Vec2(4f, 6f),
             updated.getValue(0).boxUv
@@ -140,6 +138,339 @@ class GeckoUvMultiCubeEditorTest {
                 it.faces.isEmpty()
             }
         )
+    }
+
+    @Test
+    fun `aligns selected faces from different cubes`() {
+        val firstCube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(0f, 0f),
+                    uvSize = Vec2(4f, 4f)
+                )
+            )
+        )
+
+        val secondCube = createCube(
+            faces = mapOf(
+                Face.SOUTH to CubeFaceUv(
+                    uv = Vec2(10f, 2f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        val updated = GeckoUvMultiCubeEditor.apply(
+            cubes = mapOf(
+                2 to firstCube,
+                7 to secondCube
+            ),
+            faces = setOf(
+                FaceRef(2, Face.NORTH),
+                FaceRef(7, Face.SOUTH)
+            ),
+            operation = GeckoUvGroupEditor.Operation.ALIGN_LEFT
+        )
+
+        assertEquals(
+            setOf(7),
+            updated.keys
+        )
+
+        val secondUpdated = GeckoUvMapper.resolve(
+            secondCube.copy(
+                uv = updated.getValue(7)
+            )
+        )
+
+        assertEquals(
+            Vec2(0f, 2f),
+            secondUpdated.getValue(Face.SOUTH).uv
+        )
+    }
+
+    @Test
+    fun `distributes selected faces from different cubes`() {
+        val firstCube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(0f, 0f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        val middleCube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(5f, 0f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        val lastCube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(15f, 0f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        val updated = GeckoUvMultiCubeEditor.apply(
+            cubes = mapOf(
+                1 to firstCube,
+                2 to middleCube,
+                3 to lastCube
+            ),
+            faces = setOf(
+                FaceRef(1, Face.NORTH),
+                FaceRef(2, Face.NORTH),
+                FaceRef(3, Face.NORTH)
+            ),
+            operation = GeckoUvGroupEditor.Operation.DISTRIBUTE_X
+        )
+
+        assertEquals(
+            setOf(2),
+            updated.keys
+        )
+
+        val middleUpdated = GeckoUvMapper.resolve(
+            middleCube.copy(
+                uv = updated.getValue(2)
+            )
+        )
+
+        assertEquals(
+            Vec2(7.5f, 0f),
+            middleUpdated.getValue(Face.NORTH).uv
+        )
+    }
+
+    @Test
+    fun `scales selected faces around shared center`() {
+        val firstCube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(0f, 0f),
+                    uvSize = Vec2(4f, 4f)
+                ),
+                Face.SOUTH to CubeFaceUv(
+                    uv = Vec2(20f, 20f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        val secondCube = createCube(
+            faces = mapOf(
+                Face.SOUTH to CubeFaceUv(
+                    uv = Vec2(10f, 0f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        val updated = GeckoUvMultiCubeEditor.scaleFaces(
+            cubes = mapOf(
+                2 to firstCube,
+                7 to secondCube
+            ),
+            faces = setOf(
+                FaceRef(2, Face.NORTH),
+                FaceRef(7, Face.SOUTH)
+            ),
+            scaleU = 2f,
+            scaleV = 2f
+        )
+
+        assertEquals(
+            setOf(2, 7),
+            updated.keys
+        )
+
+        val firstUpdated = GeckoUvMapper.resolve(
+            firstCube.copy(
+                uv = updated.getValue(2)
+            )
+        )
+
+        val secondUpdated = GeckoUvMapper.resolve(
+            secondCube.copy(
+                uv = updated.getValue(7)
+            )
+        )
+
+        assertEquals(
+            Vec2(-6f, -2f),
+            firstUpdated.getValue(Face.NORTH).uv
+        )
+
+        assertEquals(
+            Vec2(8f, 8f),
+            firstUpdated.getValue(Face.NORTH).uvSize
+        )
+
+        assertEquals(
+            Vec2(14f, -2f),
+            secondUpdated.getValue(Face.SOUTH).uv
+        )
+
+        assertEquals(
+            Vec2(4f, 4f),
+            secondUpdated.getValue(Face.SOUTH).uvSize
+        )
+
+        // Невыделенная грань первого куба не меняется.
+        assertEquals(
+            firstCube.uv.faces.getValue("south"),
+            updated.getValue(2).faces.getValue("south")
+        )
+    }
+
+    @Test
+    fun `rotates selected faces around shared center`() {
+        val firstCube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(0f, 0f),
+                    uvSize = Vec2(4f, 4f)
+                )
+            )
+        )
+
+        val secondCube = createCube(
+            faces = mapOf(
+                Face.SOUTH to CubeFaceUv(
+                    uv = Vec2(10f, 0f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        val updated = GeckoUvMultiCubeEditor.rotateFaces(
+            cubes = mapOf(
+                2 to firstCube,
+                7 to secondCube
+            ),
+            faces = setOf(
+                FaceRef(2, Face.NORTH),
+                FaceRef(7, Face.SOUTH)
+            ),
+            quarterTurnsClockwise = 1
+        )
+
+        assertEquals(
+            setOf(2, 7),
+            updated.keys
+        )
+
+        val firstCorners = GeckoUvMapper.corners(
+            GeckoUvMapper.resolve(
+                firstCube.copy(
+                    uv = updated.getValue(2)
+                )
+            ).getValue(Face.NORTH)
+        )
+
+        val secondCorners = GeckoUvMapper.corners(
+            GeckoUvMapper.resolve(
+                secondCube.copy(
+                    uv = updated.getValue(7)
+                )
+            ).getValue(Face.SOUTH)
+        )
+
+        assertEquals(
+            listOf(
+                Vec2(4f, -4f),
+                Vec2(4f, 0f),
+                Vec2(8f, 0f),
+                Vec2(8f, -4f)
+            ),
+            firstCorners
+        )
+
+        assertEquals(
+            listOf(
+                Vec2(6f, 6f),
+                Vec2(6f, 8f),
+                Vec2(8f, 8f),
+                Vec2(8f, 6f)
+            ),
+            secondCorners
+        )
+    }
+
+    @Test
+    fun `zero rotation does not change multiple cubes`() {
+        val firstCube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(0f, 0f),
+                    uvSize = Vec2(4f, 4f)
+                )
+            )
+        )
+
+        val secondCube = createCube(
+            faces = mapOf(
+                Face.SOUTH to CubeFaceUv(
+                    uv = Vec2(10f, 0f),
+                    uvSize = Vec2(2f, 2f)
+                )
+            )
+        )
+
+        val updated = GeckoUvMultiCubeEditor.rotateFaces(
+            cubes = mapOf(
+                2 to firstCube,
+                7 to secondCube
+            ),
+            faces = setOf(
+                FaceRef(2, Face.NORTH),
+                FaceRef(7, Face.SOUTH)
+            ),
+            quarterTurnsClockwise = 4
+        )
+
+        assertTrue(updated.isEmpty())
+    }
+
+    @Test
+    fun `rejects invalid scale factors`() {
+        val cube = createCube(
+            faces = mapOf(
+                Face.NORTH to CubeFaceUv(
+                    uv = Vec2(0f, 0f),
+                    uvSize = Vec2(4f, 4f)
+                )
+            )
+        )
+
+        assertFailsWith<IllegalArgumentException> {
+            GeckoUvMultiCubeEditor.scaleFaces(
+                cubes = mapOf(0 to cube),
+                faces = setOf(
+                    FaceRef(0, Face.NORTH)
+                ),
+                scaleU = 0f,
+                scaleV = 1f
+            )
+        }
+
+        assertFailsWith<IllegalArgumentException> {
+            GeckoUvMultiCubeEditor.scaleFaces(
+                cubes = mapOf(0 to cube),
+                faces = setOf(
+                    FaceRef(0, Face.NORTH)
+                ),
+                scaleU = Float.NaN,
+                scaleV = 1f
+            )
+        }
     }
 
     @Test
