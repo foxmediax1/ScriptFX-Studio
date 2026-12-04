@@ -36,6 +36,7 @@ import kotlinx.coroutines.withContext
 import net.foxmediax.app.npc.GeckoGeometryLoader
 import net.foxmediax.app.npc.GeckoUvMapper
 import net.foxmediax.app.npc.GeckoUvGroupEditor
+import net.foxmediax.app.npc.GeckoUvSelection
 import org.jetbrains.skia.Image
 import java.io.File
 import java.io.IOException
@@ -91,10 +92,34 @@ private data class UvTextureTransform(
     }
 }
 
+private data class UvSelectionRectangle(
+    val start: Offset,
+    val end: Offset
+) {
+    val left: Float
+        get() = minOf(start.x, end.x)
+
+    val top: Float
+        get() = minOf(start.y, end.y)
+
+    val right: Float
+        get() = maxOf(start.x, end.x)
+
+    val bottom: Float
+        get() = maxOf(start.y, end.y)
+
+    val width: Float
+        get() = right - left
+
+    val height: Float
+        get() = bottom - top
+}
+
 private enum class UvDragMode {
     NONE,
     MOVE_FACE,
     RESIZE_FACE,
+    SELECT_RECT,
     PAN
 }
 
@@ -104,6 +129,7 @@ private enum class UvDragMode {
  * Поддерживает:
  * - отображение PNG-текстуры;
  * - выбор UV-граней;
+ * - рамочное выделение UV-граней;
  * - перемещение UV-граней;
  * - изменение размеров UV мышью;
  * - маркеры изменения размера;
@@ -151,6 +177,19 @@ fun NpcUvViewport(
         mutableStateOf<GeckoUvMapper.Face?>(null)
     }
 
+    var marqueeSelectionEnabled by remember(
+        textureFile?.absolutePath,
+        cube.sourceIndex,
+        cube.origin,
+        cube.size
+    ) {
+        mutableStateOf(false)
+    }
+
+    var marqueeSelectionRectangle by remember {
+        mutableStateOf<UvSelectionRectangle?>(null)
+    }
+
     var zoom by remember(
         textureFile?.absolutePath,
         textureWidth,
@@ -174,6 +213,8 @@ fun NpcUvViewport(
     val latestPanOffset = rememberUpdatedState(panOffset)
     val latestSelectedFaces = rememberUpdatedState(selectedFaces)
     val latestActiveFace = rememberUpdatedState(activeFace)
+    val latestMarqueeSelectionEnabled =
+        rememberUpdatedState(marqueeSelectionEnabled)
 
     Column(
         modifier = modifier
@@ -283,6 +324,7 @@ fun NpcUvViewport(
                             draggingFace = null
                             draggingFaces = emptySet()
                             draggingBaseCorner = null
+                            marqueeSelectionRectangle = null
 
                             if (latestTextureState.value.image == null) {
                                 return@detectDragGestures
@@ -301,6 +343,20 @@ fun NpcUvViewport(
 
                             dragStartPosition = position
                             dragStartPan = latestPanOffset.value
+
+                            // Рамочное выделение имеет приоритет
+                            // над перемещением и изменением размера граней.
+                            if (latestMarqueeSelectionEnabled.value) {
+                                dragMode = UvDragMode.SELECT_RECT
+
+                                marqueeSelectionRectangle =
+                                    UvSelectionRectangle(
+                                        start = position,
+                                        end = position
+                                    )
+
+                                return@detectDragGestures
+                            }
 
                             // Маркеры доступны, когда выбрана одна грань.
                             val currentActiveFace = latestActiveFace.value
@@ -371,12 +427,58 @@ fun NpcUvViewport(
                             }
                         },
                         onDragEnd = {
+                            if (dragMode == UvDragMode.SELECT_RECT) {
+                                val rectangle = marqueeSelectionRectangle
+
+                                if (
+                                    rectangle != null &&
+                                    latestTextureState.value.image != null
+                                ) {
+                                    val transform = createUvTransform(
+                                        canvasWidth = size.width.toFloat(),
+                                        canvasHeight = size.height.toFloat(),
+                                        textureWidth = textureWidth,
+                                        textureHeight = textureHeight,
+                                        zoom = latestZoom.value,
+                                        panOffset = latestPanOffset.value
+                                    )
+
+                                    if (transform != null) {
+                                        val firstUv = transform.toUv(
+                                            Offset(
+                                                rectangle.left,
+                                                rectangle.top
+                                            )
+                                        )
+
+                                        val secondUv = transform.toUv(
+                                            Offset(
+                                                rectangle.right,
+                                                rectangle.bottom
+                                            )
+                                        )
+
+                                        val selection =
+                                            GeckoUvSelection.selectFullyContainedFaces(
+                                                cube = latestCube.value,
+                                                first = firstUv,
+                                                second = secondUv
+                                            )
+
+                                        selectedFaces = selection
+                                        activeFace = selection.lastOrNull()
+                                    }
+                                }
+                            }
+
+                            marqueeSelectionRectangle = null
                             dragMode = UvDragMode.NONE
                             draggingFace = null
                             draggingFaces = emptySet()
                             draggingBaseCorner = null
                         },
                         onDragCancel = {
+                            marqueeSelectionRectangle = null
                             dragMode = UvDragMode.NONE
                             draggingFace = null
                             draggingFaces = emptySet()
@@ -400,6 +502,16 @@ fun NpcUvViewport(
                                         y = (dragStartPan.y + delta.y)
                                             .coerceIn(-10000f, 10000f)
                                     )
+
+                                    return@detectDragGestures
+                                }
+
+                                UvDragMode.SELECT_RECT -> {
+                                    marqueeSelectionRectangle =
+                                        UvSelectionRectangle(
+                                            start = dragStartPosition,
+                                            end = change.position
+                                        )
 
                                     return@detectDragGestures
                                 }
@@ -664,6 +776,34 @@ fun NpcUvViewport(
                     }
                 }
             }
+
+            // Визуализация рамки выделения поверх UV-граней.
+            marqueeSelectionRectangle?.let { rectangle ->
+                val topLeft = Offset(
+                    rectangle.left,
+                    rectangle.top
+                )
+
+                val rectangleSize = Size(
+                    rectangle.width,
+                    rectangle.height
+                )
+
+                drawRect(
+                    color = Color(0x335B9EFF),
+                    topLeft = topLeft,
+                    size = rectangleSize
+                )
+
+                drawRect(
+                    color = Color(0xFF75B8FF),
+                    topLeft = topLeft,
+                    size = rectangleSize,
+                    style = Stroke(
+                        width = 1.5f
+                    )
+                )
+            }
         }
 
         // Управление групповым выделением.
@@ -711,6 +851,31 @@ fun NpcUvViewport(
                 Text(
                     "Снять",
                     style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            TextButton(
+                onClick = {
+                    marqueeSelectionEnabled = !marqueeSelectionEnabled
+                    marqueeSelectionRectangle = null
+                },
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    if (marqueeSelectionEnabled) {
+                        "Рамка: вкл."
+                    } else {
+                        "Рамка"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (marqueeSelectionEnabled) {
+                        StudioColors.AccentHover
+                    } else {
+                        StudioColors.Text
+                    }
                 )
             }
         }
@@ -1025,10 +1190,14 @@ fun NpcUvViewport(
             when {
                 textureState.loading -> "Загрузка текстуры..."
                 textureState.message != null -> textureState.message
-                else -> "$faceStatus Перетаскивание двигает группу. Масштаб и поворот работают с несколькими гранями."
+                marqueeSelectionEnabled ->
+                    "$faceStatus Рамкой выделяй полностью попавшие в неё грани."
+                else ->
+                    "$faceStatus Перетаскивание двигает группу. Масштаб и поворот работают с несколькими гранями."
             },
             color = when {
                 textureState.isError -> StudioColors.Error
+                marqueeSelectionEnabled -> StudioColors.AccentHover
                 selectedFaces.isNotEmpty() -> StudioColors.AccentHover
                 else -> StudioColors.TextMuted
             },
