@@ -341,6 +341,47 @@ fun NpcModelWorkspace(
     }
 
     /**
+     * Обновляет UV сразу нескольких кубов.
+     *
+     * Все изменения группы записываются одним состоянием
+     * истории и объединяются во время непрерывного перетаскивания.
+     */
+    fun updateCubeUvs(
+        boneName: String,
+        updates: Map<Int, GeckoGeometryLoader.CubeUv>
+    ) {
+        if (updates.isEmpty()) {
+            return
+        }
+
+        val current = editableGeometry ?: return
+
+        val sortedIndices = updates.keys.sorted()
+
+        val updated = sortedIndices.fold(current) { geometryState, cubeIndex ->
+            val uv = updates[cubeIndex]
+                ?: return@fold geometryState
+
+            GeckoGeometryUvEditor.updateCubeUv(
+                geometry = geometryState,
+                boneName = boneName,
+                cubeIndex = cubeIndex,
+                uv = uv
+            )
+        }
+
+        val selectionHash = sortedIndices.fold(1) { result, index ->
+            31 * result + index
+        }
+
+        commitGeometry(
+            updatedGeometry = updated,
+            mergeKey = "uv-group:$boneName:${sortedIndices.size}:$selectionHash"
+        )
+    }
+
+
+    /**
      * Восстанавливает параметры исходного куба по sourceIndex.
      *
      * Восстанавливаются геометрические параметры и UV.
