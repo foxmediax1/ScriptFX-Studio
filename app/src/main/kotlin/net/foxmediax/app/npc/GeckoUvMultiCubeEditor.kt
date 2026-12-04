@@ -292,6 +292,7 @@ object GeckoUvMultiCubeEditor {
      * Взаимные расстояния между кубами сохраняются
      * относительно общего центра группы.
      */
+
     fun scaleFaces(
         cubes: Map<Int, Cube>,
         faces: Set<FaceRef>,
@@ -339,27 +340,32 @@ object GeckoUvMultiCubeEditor {
         selected.forEach { selectedFace ->
             val current = selectedFace.faceUv
 
-            val updated = current.copy(
-                uv = Vec2(
-                    x = centerU +
-                            (current.uv.x - centerU) * scaleU,
-                    y = centerV +
-                            (current.uv.y - centerV) * scaleV
-                ),
-                uvSize = Vec2(
-                    x = current.uvSize.x * scaleU,
-                    y = current.uvSize.y * scaleV
-                )
-            )
+            // Масштабируем настоящие четыре угла,
+            // а не только uv и uvSize.
+            val scaledCorners = GeckoUvMapper
+                .corners(current)
+                .map { corner ->
+                    Vec2(
+                        x = centerU +
+                                (corner.x - centerU) * scaleU,
+                        y = centerV +
+                                (corner.y - centerV) * scaleV
+                    )
+                }
 
             require(
-                updated.uv.x.isFinite() &&
-                        updated.uv.y.isFinite() &&
-                        updated.uvSize.x.isFinite() &&
-                        updated.uvSize.y.isFinite()
+                scaledCorners.all {
+                    it.x.isFinite() && it.y.isFinite()
+                }
             ) {
                 "Результат масштабирования UV содержит недопустимые координаты."
             }
+
+            // Восстанавливаем UV и uv_rotation по углам.
+            val updated = faceUvFromCorners(
+                corners = scaledCorners,
+                face = selectedFace.reference.face
+            )
 
             if (updated != current) {
                 updates[selectedFace.reference] = updated
