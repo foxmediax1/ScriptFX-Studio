@@ -51,6 +51,8 @@ private const val MULTI_UV_MAX_TEXTURE_BYTES =
 
 private const val MULTI_UV_MIN_ZOOM = 0.5f
 private const val MULTI_UV_MAX_ZOOM = 8f
+private const val MULTI_UV_ZOOM_STEP = 1.25f
+private const val MULTI_UV_MAX_PAN = 10000f
 
 private data class MultiUvTextureState(
     val image: ImageBitmap? = null,
@@ -117,7 +119,8 @@ private data class MultiUvRectangle(
 private enum class MultiUvDragMode {
     NONE,
     MOVE,
-    SELECT_RECT
+    SELECT_RECT,
+    PAN
 }
 
 /**
@@ -129,6 +132,8 @@ private enum class MultiUvDragMode {
  * - выделение конкретных граней разных кубов;
  * - рамочное выделение по общей текстуре;
  * - перемещение UV-группы между кубами;
+ * - панорамирование холста;
+ * - масштабирование текстуры;
  * - групповое выравнивание;
  * - групповое распределение;
  * - масштабирование относительно общего центра;
@@ -181,12 +186,27 @@ fun NpcUvMultiCubeViewport(
         mutableStateOf<MultiUvRectangle?>(null)
     }
 
+    var marqueeSelectionEnabled by remember(
+        textureFile?.absolutePath,
+        cubeIndices
+    ) {
+        mutableStateOf(false)
+    }
+
     var zoom by remember(
         textureFile?.absolutePath,
         textureWidth,
         textureHeight
     ) {
         mutableFloatStateOf(1f)
+    }
+
+    var panOffset by remember(
+        textureFile?.absolutePath,
+        textureWidth,
+        textureHeight
+    ) {
+        mutableStateOf(Offset.Zero)
     }
 
     var operationError by remember {
@@ -197,6 +217,9 @@ fun NpcUvMultiCubeViewport(
     val latestSelectedFaces = rememberUpdatedState(selectedFaces)
     val latestTextureState = rememberUpdatedState(textureState)
     val latestZoom = rememberUpdatedState(zoom)
+    val latestPanOffset = rememberUpdatedState(panOffset)
+    val latestMarqueeSelectionEnabled =
+        rememberUpdatedState(marqueeSelectionEnabled)
     val latestOnUvsChanged = rememberUpdatedState(onUvsChanged)
 
     /**
@@ -362,7 +385,8 @@ fun NpcUvMultiCubeViewport(
                                 canvasHeight = size.height.toFloat(),
                                 textureWidth = textureWidth,
                                 textureHeight = textureHeight,
-                                zoom = latestZoom.value
+                                zoom = latestZoom.value,
+                                panOffset = latestPanOffset.value
                             ) ?: return@detectTapGestures
 
                             val tappedFace = findMultiUvFaceAt(
@@ -398,6 +422,7 @@ fun NpcUvMultiCubeViewport(
                 ) {
                     var dragMode = MultiUvDragMode.NONE
                     var dragStart = Offset.Zero
+                    var dragStartPan = Offset.Zero
                     var draggingFaces: Set<FaceRef> = emptySet()
 
                     detectDragGestures(
@@ -415,10 +440,12 @@ fun NpcUvMultiCubeViewport(
                                 canvasHeight = size.height.toFloat(),
                                 textureWidth = textureWidth,
                                 textureHeight = textureHeight,
-                                zoom = latestZoom.value
+                                zoom = latestZoom.value,
+                                panOffset = latestPanOffset.value
                             ) ?: return@detectDragGestures
 
                             dragStart = position
+                            dragStartPan = latestPanOffset.value
 
                             val hitFace = findMultiUvFaceAt(
                                 position = position,
@@ -440,13 +467,19 @@ fun NpcUvMultiCubeViewport(
                                 }
 
                                 dragMode = MultiUvDragMode.MOVE
-                            } else {
+                            } else if (
+                                latestMarqueeSelectionEnabled.value
+                            ) {
                                 dragMode = MultiUvDragMode.SELECT_RECT
 
                                 selectionRectangle = MultiUvRectangle(
                                     start = position,
                                     end = position
                                 )
+                            } else {
+                                // Пустое пространство по умолчанию
+                                // используется для панорамирования холста.
+                                dragMode = MultiUvDragMode.PAN
                             }
 
                             operationError = null
@@ -463,7 +496,8 @@ fun NpcUvMultiCubeViewport(
                                         canvasHeight = size.height.toFloat(),
                                         textureWidth = textureWidth,
                                         textureHeight = textureHeight,
-                                        zoom = latestZoom.value
+                                        zoom = latestZoom.value,
+                                        panOffset = latestPanOffset.value
                                     )
 
                                     if (transform != null) {
@@ -509,6 +543,25 @@ fun NpcUvMultiCubeViewport(
                                     return@detectDragGestures
                                 }
 
+                                MultiUvDragMode.PAN -> {
+                                    val delta = change.position - dragStart
+
+                                    panOffset = Offset(
+                                        x = (dragStartPan.x + delta.x)
+                                            .coerceIn(
+                                                -MULTI_UV_MAX_PAN,
+                                                MULTI_UV_MAX_PAN
+                                            ),
+                                        y = (dragStartPan.y + delta.y)
+                                            .coerceIn(
+                                                -MULTI_UV_MAX_PAN,
+                                                MULTI_UV_MAX_PAN
+                                            )
+                                    )
+
+                                    return@detectDragGestures
+                                }
+
                                 MultiUvDragMode.SELECT_RECT -> {
                                     selectionRectangle = MultiUvRectangle(
                                         start = dragStart,
@@ -526,7 +579,8 @@ fun NpcUvMultiCubeViewport(
                                 canvasHeight = size.height.toFloat(),
                                 textureWidth = textureWidth,
                                 textureHeight = textureHeight,
-                                zoom = latestZoom.value
+                                zoom = latestZoom.value,
+                                panOffset = latestPanOffset.value
                             ) ?: return@detectDragGestures
 
                             val deltaU = dragAmount.x / transform.scale
@@ -579,7 +633,8 @@ fun NpcUvMultiCubeViewport(
                 canvasHeight = size.height,
                 textureWidth = textureWidth,
                 textureHeight = textureHeight,
-                zoom = zoom
+                zoom = zoom,
+                panOffset = panOffset
             ) ?: return@Canvas
 
             val image = textureState.image
@@ -786,6 +841,32 @@ fun NpcUvMultiCubeViewport(
                     style = MaterialTheme.typography.labelSmall
                 )
             }
+
+            TextButton(
+                onClick = {
+                    marqueeSelectionEnabled = !marqueeSelectionEnabled
+                    selectionRectangle = null
+                    operationError = null
+                },
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    if (marqueeSelectionEnabled) {
+                        "Рамка: вкл."
+                    } else {
+                        "Рамка"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (marqueeSelectionEnabled) {
+                        StudioColors.AccentHover
+                    } else {
+                        StudioColors.Text
+                    }
+                )
+            }
         }
 
         // Выравнивание по горизонтали.
@@ -955,17 +1036,57 @@ fun NpcUvMultiCubeViewport(
             }
         }
 
-        // Масштаб общей текстуры.
+        // Управление масштабом и положением холста.
+        Text(
+            "Вид текстуры",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
+            TextButton(
+                onClick = {
+                    zoom = (zoom / MULTI_UV_ZOOM_STEP)
+                        .coerceIn(
+                            MULTI_UV_MIN_ZOOM,
+                            MULTI_UV_MAX_ZOOM
+                        )
+                },
+                enabled = zoom > MULTI_UV_MIN_ZOOM,
+                contentPadding = PaddingValues(
+                    horizontal = 4.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text("−")
+            }
+
             Text(
                 "${(zoom * 100f).roundToInt()}%",
                 color = StudioColors.TextMuted,
                 style = MaterialTheme.typography.labelSmall
             )
+
+            TextButton(
+                onClick = {
+                    zoom = (zoom * MULTI_UV_ZOOM_STEP)
+                        .coerceIn(
+                            MULTI_UV_MIN_ZOOM,
+                            MULTI_UV_MAX_ZOOM
+                        )
+                },
+                enabled = zoom < MULTI_UV_MAX_ZOOM,
+                contentPadding = PaddingValues(
+                    horizontal = 4.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text("+")
+            }
 
             Slider(
                 value = zoom,
@@ -984,6 +1105,7 @@ fun NpcUvMultiCubeViewport(
             TextButton(
                 onClick = {
                     zoom = 1f
+                    panOffset = Offset.Zero
                 },
                 contentPadding = PaddingValues(
                     horizontal = 5.dp,
@@ -1002,10 +1124,12 @@ fun NpcUvMultiCubeViewport(
                 textureState.loading -> "Загрузка текстуры..."
                 textureState.message != null -> textureState.message
                 operationError != null -> operationError!!
+                marqueeSelectionEnabled ->
+                    "Рамочное выделение включено. Перетащи рамку по пустому месту."
                 selectedFaces.isEmpty() ->
-                    "Перетащи рамку по пустому месту или щёлкай по UV-граням."
+                    "Перетаскивай пустое место для перемещения холста. Щёлкай по UV-граням для выбора."
                 else ->
-                    "Выделение можно перемещать, выравнивать, распределять, масштабировать и поворачивать."
+                    "Выделение можно перемещать, выравнивать, распределять, масштабировать и поворачивать. Пустое место перемещает холст."
             },
             color = when {
                 textureState.isError || operationError != null ->
@@ -1016,7 +1140,7 @@ fun NpcUvMultiCubeViewport(
                     StudioColors.TextMuted
             },
             style = MaterialTheme.typography.labelSmall,
-            maxLines = 2
+            maxLines = 3
         )
     }
 }
@@ -1139,19 +1263,31 @@ private fun rememberMultiUvTextureState(
 
 /**
  * Рассчитывает трансформацию общей текстуры.
+ *
+ * Pan offset прибавляется после центрирования,
+ * поэтому масштабирование не сбрасывает положение холста.
  */
 private fun createMultiUvTransform(
     canvasWidth: Float,
     canvasHeight: Float,
     textureWidth: Int,
     textureHeight: Int,
-    zoom: Float
+    zoom: Float,
+    panOffset: Offset
 ): MultiUvTransform? {
     if (
         canvasWidth <= 0f ||
         canvasHeight <= 0f ||
         textureWidth <= 0 ||
         textureHeight <= 0
+    ) {
+        return null
+    }
+
+    if (
+        !zoom.isFinite() ||
+        !panOffset.x.isFinite() ||
+        !panOffset.y.isFinite()
     ) {
         return null
     }
@@ -1172,8 +1308,10 @@ private fun createMultiUvTransform(
 
     return MultiUvTransform(
         scale = scale,
-        offsetX = (canvasWidth - displayWidth) * 0.5f,
-        offsetY = (canvasHeight - displayHeight) * 0.5f,
+        offsetX = (canvasWidth - displayWidth) * 0.5f +
+                panOffset.x,
+        offsetY = (canvasHeight - displayHeight) * 0.5f +
+                panOffset.y,
         textureWidth = textureWidth,
         textureHeight = textureHeight
     )
