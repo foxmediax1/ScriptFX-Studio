@@ -1,0 +1,964 @@
+
+package net.foxmediax.app.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import net.foxmediax.app.npc.GeckoGeometryLoader
+import net.foxmediax.app.npc.GeckoUvMapper
+import net.foxmediax.app.npc.GeckoUvSelection
+import net.foxmediax.app.npc.GeckoUvMultiCubeEditor
+import net.foxmediax.app.npc.GeckoUvSelection.FaceRef
+import org.jetbrains.skia.Image
+import java.io.File
+import java.io.IOException
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+private const val MULTI_UV_MAX_TEXTURE_BYTES =
+    64L * 1024L * 1024L
+
+private const val MULTI_UV_MIN_ZOOM = 0.5f
+private const val MULTI_UV_MAX_ZOOM = 8f
+
+private data class MultiUvTextureState(
+    val image: ImageBitmap? = null,
+    val loading: Boolean = false,
+    val message: String? = null,
+    val isError: Boolean = false
+)
+
+private data class MultiUvTransform(
+    val scale: Float,
+    val offsetX: Float,
+    val offsetY: Float,
+    val textureWidth: Int,
+    val textureHeight: Int
+) {
+    val displayWidth: Float
+        get() = textureWidth * scale
+
+    val displayHeight: Float
+        get() = textureHeight * scale
+
+    fun toScreen(
+        point: GeckoGeometryLoader.Vec2
+    ): Offset {
+        return Offset(
+            x = offsetX + point.x * scale,
+            y = offsetY + point.y * scale
+        )
+    }
+
+    fun toUv(
+        point: Offset
+    ): GeckoGeometryLoader.Vec2 {
+        return GeckoGeometryLoader.Vec2(
+            x = (point.x - offsetX) / scale,
+            y = (point.y - offsetY) / scale
+        )
+    }
+}
+
+private data class MultiUvRectangle(
+    val start: Offset,
+    val end: Offset
+) {
+    val left: Float
+        get() = minOf(start.x, end.x)
+
+    val top: Float
+        get() = minOf(start.y, end.y)
+
+    val right: Float
+        get() = maxOf(start.x, end.x)
+
+    val bottom: Float
+        get() = maxOf(start.y, end.y)
+
+    val width: Float
+        get() = right - left
+
+    val height: Float
+        get() = bottom - top
+}
+
+private enum class MultiUvDragMode {
+    NONE,
+    MOVE,
+    SELECT_RECT
+}
+
+/**
+ * UV-редактор нескольких выбранных кубов одной кости.
+ *
+ * Поддерживает:
+ * - общую текстуру для группы кубов;
+ * - отображение UV-граней всех выбранных кубов;
+ * - выделение конкретных граней разных кубов;
+ * - рамочное выделение по общей текстуре;
+ * - перемещение UV-группы между кубами;
+ * - Box UV и per-face UV;
+ * - отрицательные размеры UV;
+ * - UV-повороты.
+ *
+ * Для редактирования одного куба используется NpcUvViewport.
+ */
+@Composable
+fun NpcUvMultiCubeViewport(
+    cubes: List<IndexedValue<GeckoGeometryLoader.Cube>>,
+    textureFile: File?,
+    textureWidth: Int,
+    textureHeight: Int,
+    onUvsChanged: (Map<Int, GeckoGeometryLoader.CubeUv>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visibleCubes = remember(cubes) {
+        cubes
+            .filter { it.index >= 0 }
+            .distinctBy { it.index }
+            .sortedBy { it.index }
+    }
+
+    val cubeIndices = remember(visibleCubes) {
+        visibleCubes.map { it.index }
+    }
+
+    val cubeMap = remember(visibleCubes) {
+        visibleCubes.associate {
+            it.index to it.value
+        }
+    }
+
+    val textureState = rememberMultiUvTextureState(
+        textureFile = textureFile
+    )
+
+    var selectedFaces by remember(
+        textureFile?.absolutePath,
+        cubeIndices
+    ) {
+        mutableStateOf<Set<FaceRef>>(emptySet())
+    }
+
+    var activeFace by remember(
+        textureFile?.absolutePath,
+        cubeIndices
+    ) {
+        mutableStateOf<FaceRef?>(null)
+    }
+
+    var selectionRectangle by remember {
+        mutableStateOf<MultiUvRectangle?>(null)
+    }
+
+    var zoom by remember(
+        textureFile?.absolutePath,
+        textureWidth,
+        textureHeight
+    ) {
+        mutableFloatStateOf(1f)
+    }
+
+    var operationError by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    val latestCubes = rememberUpdatedState(visibleCubes)
+    val latestSelectedFaces = rememberUpdatedState(selectedFaces)
+    val latestTextureState = rememberUpdatedState(textureState)
+    val latestZoom = rememberUpdatedState(zoom)
+    val latestOnUvsChanged = rememberUpdatedState(onUvsChanged)
+
+    Column(
+        modifier = modifier
+            .background(
+                StudioColors.Surface,
+                RoundedCornerShape(8.dp)
+            )
+            .border(
+                1.dp,
+                StudioColors.Border,
+                RoundedCornerShape(8.dp)
+            )
+            .padding(8.dp)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "UV-развёртка группы",
+                color = StudioColors.Text,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f)
+            )
+
+            Text(
+                "Кубов: ${visibleCubes.size}",
+                color = StudioColors.AccentHover,
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(145.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(StudioColors.Background)
+                .pointerInput(
+                    textureFile?.absolutePath,
+                    textureWidth,
+                    textureHeight,
+                    cubeIndices
+                ) {
+                    detectTapGestures(
+                        onTap = { position ->
+                            if (latestTextureState.value.image == null) {
+                                return@detectTapGestures
+                            }
+
+                            val transform = createMultiUvTransform(
+                                canvasWidth = size.width.toFloat(),
+                                canvasHeight = size.height.toFloat(),
+                                textureWidth = textureWidth,
+                                textureHeight = textureHeight,
+                                zoom = latestZoom.value
+                            ) ?: return@detectTapGestures
+
+                            val tappedFace = findMultiUvFaceAt(
+                                position = position,
+                                cubes = latestCubes.value,
+                                transform = transform
+                            ) ?: return@detectTapGestures
+
+                            val nextSelection =
+                                latestSelectedFaces.value.toMutableSet()
+
+                            if (!nextSelection.add(tappedFace)) {
+                                nextSelection.remove(tappedFace)
+                            }
+
+                            selectedFaces = nextSelection.toSet()
+
+                            activeFace = if (tappedFace in nextSelection) {
+                                tappedFace
+                            } else {
+                                nextSelection.lastOrNull()
+                            }
+
+                            operationError = null
+                        }
+                    )
+                }
+                .pointerInput(
+                    textureFile?.absolutePath,
+                    textureWidth,
+                    textureHeight,
+                    cubeIndices
+                ) {
+                    var dragMode = MultiUvDragMode.NONE
+                    var dragStart = Offset.Zero
+                    var draggingFaces: Set<FaceRef> = emptySet()
+
+                    detectDragGestures(
+                        onDragStart = { position ->
+                            dragMode = MultiUvDragMode.NONE
+                            draggingFaces = emptySet()
+                            selectionRectangle = null
+
+                            if (latestTextureState.value.image == null) {
+                                return@detectDragGestures
+                            }
+
+                            val transform = createMultiUvTransform(
+                                canvasWidth = size.width.toFloat(),
+                                canvasHeight = size.height.toFloat(),
+                                textureWidth = textureWidth,
+                                textureHeight = textureHeight,
+                                zoom = latestZoom.value
+                            ) ?: return@detectDragGestures
+
+                            dragStart = position
+
+                            val hitFace = findMultiUvFaceAt(
+                                position = position,
+                                cubes = latestCubes.value,
+                                transform = transform
+                            )
+
+                            if (hitFace != null) {
+                                val currentSelection =
+                                    latestSelectedFaces.value
+
+                                if (hitFace !in currentSelection) {
+                                    selectedFaces = setOf(hitFace)
+                                    activeFace = hitFace
+                                    draggingFaces = setOf(hitFace)
+                                } else {
+                                    draggingFaces = currentSelection
+                                    activeFace = hitFace
+                                }
+
+                                dragMode = MultiUvDragMode.MOVE
+                            } else {
+                                dragMode = MultiUvDragMode.SELECT_RECT
+
+                                selectionRectangle = MultiUvRectangle(
+                                    start = position,
+                                    end = position
+                                )
+                            }
+
+                            operationError = null
+                        },
+                        onDragEnd = {
+                            if (
+                                dragMode == MultiUvDragMode.SELECT_RECT
+                            ) {
+                                val rectangle = selectionRectangle
+
+                                if (rectangle != null) {
+                                    val transform = createMultiUvTransform(
+                                        canvasWidth = size.width.toFloat(),
+                                        canvasHeight = size.height.toFloat(),
+                                        textureWidth = textureWidth,
+                                        textureHeight = textureHeight,
+                                        zoom = latestZoom.value
+                                    )
+
+                                    if (transform != null) {
+                                        val selected =
+                                            GeckoUvSelection.selectFullyContainedFaces(
+                                                cubes = latestCubes.value.associate {
+                                                    it.index to it.value
+                                                },
+                                                first = transform.toUv(
+                                                    Offset(
+                                                        rectangle.left,
+                                                        rectangle.top
+                                                    )
+                                                ),
+                                                second = transform.toUv(
+                                                    Offset(
+                                                        rectangle.right,
+                                                        rectangle.bottom
+                                                    )
+                                                )
+                                            )
+
+                                        selectedFaces = selected
+                                        activeFace = selected.lastOrNull()
+                                    }
+                                }
+                            }
+
+                            selectionRectangle = null
+                            dragMode = MultiUvDragMode.NONE
+                            draggingFaces = emptySet()
+                        },
+                        onDragCancel = {
+                            selectionRectangle = null
+                            dragMode = MultiUvDragMode.NONE
+                            draggingFaces = emptySet()
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+
+                            when (dragMode) {
+                                MultiUvDragMode.NONE -> {
+                                    return@detectDragGestures
+                                }
+
+                                MultiUvDragMode.SELECT_RECT -> {
+                                    selectionRectangle = MultiUvRectangle(
+                                        start = dragStart,
+                                        end = change.position
+                                    )
+
+                                    return@detectDragGestures
+                                }
+
+                                MultiUvDragMode.MOVE -> Unit
+                            }
+
+                            val transform = createMultiUvTransform(
+                                canvasWidth = size.width.toFloat(),
+                                canvasHeight = size.height.toFloat(),
+                                textureWidth = textureWidth,
+                                textureHeight = textureHeight,
+                                zoom = latestZoom.value
+                            ) ?: return@detectDragGestures
+
+                            val deltaU = dragAmount.x / transform.scale
+                            val deltaV = dragAmount.y / transform.scale
+
+                            if (
+                                !deltaU.isFinite() ||
+                                !deltaV.isFinite() ||
+                                draggingFaces.isEmpty()
+                            ) {
+                                return@detectDragGestures
+                            }
+
+                            val currentCubes = latestCubes.value.associate {
+                                it.index to it.value
+                            }
+
+                            val result = runCatching {
+                                GeckoUvMultiCubeEditor.translateFaces(
+                                    cubes = currentCubes,
+                                    faces = draggingFaces,
+                                    deltaU = deltaU,
+                                    deltaV = deltaV
+                                )
+                            }
+
+                            result.onSuccess { updates ->
+                                if (updates.isNotEmpty()) {
+                                    runCatching {
+                                        latestOnUvsChanged.value(updates)
+                                    }.onFailure { error ->
+                                        operationError = error.message
+                                            ?: "Не удалось обновить UV группы."
+                                    }
+                                }
+                            }.onFailure { error ->
+                                operationError = error.message
+                                    ?: "Не удалось переместить UV-группу."
+                            }
+                        }
+                    )
+                }
+        ) {
+            drawRect(
+                color = Color(0xFF101016)
+            )
+
+            val transform = createMultiUvTransform(
+                canvasWidth = size.width,
+                canvasHeight = size.height,
+                textureWidth = textureWidth,
+                textureHeight = textureHeight,
+                zoom = zoom
+            ) ?: return@Canvas
+
+            val image = textureState.image
+
+            if (image != null) {
+                drawImage(
+                    image = image,
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(
+                        image.width,
+                        image.height
+                    ),
+                    dstOffset = IntOffset(
+                        transform.offsetX.roundToInt(),
+                        transform.offsetY.roundToInt()
+                    ),
+                    dstSize = IntSize(
+                        transform.displayWidth
+                            .roundToInt()
+                            .coerceAtLeast(1),
+                        transform.displayHeight
+                            .roundToInt()
+                            .coerceAtLeast(1)
+                    ),
+                    filterQuality = if (zoom >= 1f) {
+                        FilterQuality.None
+                    } else {
+                        FilterQuality.Low
+                    }
+                )
+            }
+
+            // Граница текстуры.
+            drawRect(
+                color = Color(0xFF8A899C),
+                topLeft = Offset(
+                    transform.offsetX,
+                    transform.offsetY
+                ),
+                size = Size(
+                    transform.displayWidth,
+                    transform.displayHeight
+                ),
+                style = Stroke(
+                    width = 1f
+                )
+            )
+
+            // UV всех выбранных кубов.
+            for (indexedCube in visibleCubes) {
+                val cubeIndex = indexedCube.index
+                val cube = indexedCube.value
+
+                val resolvedFaces = GeckoUvMapper.resolve(cube)
+
+                for ((face, faceUv) in resolvedFaces) {
+                    val reference = FaceRef(
+                        cubeIndex = cubeIndex,
+                        face = face
+                    )
+
+                    val corners = GeckoUvMapper.corners(faceUv)
+
+                    if (corners.size != 4) {
+                        continue
+                    }
+
+                    val screenCorners = corners.map {
+                        transform.toScreen(it)
+                    }
+
+                    val path = Path().apply {
+                        moveTo(
+                            screenCorners[0].x,
+                            screenCorners[0].y
+                        )
+
+                        for (index in 1 until screenCorners.size) {
+                            lineTo(
+                                screenCorners[index].x,
+                                screenCorners[index].y
+                            )
+                        }
+
+                        close()
+                    }
+
+                    val isSelected = reference in selectedFaces
+                    val isActive = reference == activeFace
+
+                    drawPath(
+                        path = path,
+                        color = when {
+                            isActive -> Color(0x885E55E8)
+                            isSelected -> Color(0x665B8DE8)
+                            else -> Color(0x443A91D0)
+                        }
+                    )
+
+                    drawPath(
+                        path = path,
+                        color = when {
+                            isActive -> Color(0xFFFFD166)
+                            isSelected -> Color(0xFF83B5FF)
+                            else -> Color(0xFF58B7EF)
+                        },
+                        style = Stroke(
+                            width = when {
+                                isActive -> 2.5f
+                                isSelected -> 2f
+                                else -> 1.25f
+                            }
+                        )
+                    )
+                }
+            }
+
+            // Рамка выделения.
+            selectionRectangle?.let { rectangle ->
+                drawRect(
+                    color = Color(0x335B9EFF),
+                    topLeft = Offset(
+                        rectangle.left,
+                        rectangle.top
+                    ),
+                    size = Size(
+                        rectangle.width,
+                        rectangle.height
+                    )
+                )
+
+                drawRect(
+                    color = Color(0xFF75B8FF),
+                    topLeft = Offset(
+                        rectangle.left,
+                        rectangle.top
+                    ),
+                    size = Size(
+                        rectangle.width,
+                        rectangle.height
+                    ),
+                    style = Stroke(
+                        width = 1.5f
+                    )
+                )
+            }
+        }
+
+        // Строка группового выделения.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                "UV-граней: ${selectedFaces.size}",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.weight(1f)
+            )
+
+            TextButton(
+                onClick = {
+                    selectedFaces = visibleCubes.flatMap { indexed ->
+                        GeckoUvMapper.resolve(indexed.value).keys.map { face ->
+                            FaceRef(
+                                cubeIndex = indexed.index,
+                                face = face
+                            )
+                        }
+                    }.toSet()
+
+                    activeFace = selectedFaces.lastOrNull()
+                },
+                enabled = selectedFaces.size != visibleCubes.sumOf {
+                    GeckoUvMapper.resolve(it.value).size
+                },
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    "Все",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            TextButton(
+                onClick = {
+                    selectedFaces = emptySet()
+                    activeFace = null
+                },
+                enabled = selectedFaces.isNotEmpty(),
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    "Снять",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+
+        // Масштаб общей текстуры.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                "${(zoom * 100f).roundToInt()}%",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
+            Slider(
+                value = zoom,
+                onValueChange = {
+                    zoom = it.coerceIn(
+                        MULTI_UV_MIN_ZOOM,
+                        MULTI_UV_MAX_ZOOM
+                    )
+                },
+                valueRange = MULTI_UV_MIN_ZOOM..MULTI_UV_MAX_ZOOM,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+            )
+
+            TextButton(
+                onClick = {
+                    zoom = 1f
+                },
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    "Сброс",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+
+        Text(
+            text = when {
+                textureState.loading -> "Загрузка текстуры..."
+                textureState.message != null -> textureState.message
+                operationError != null -> operationError!!
+                selectedFaces.isEmpty() ->
+                    "Перетащи рамку по пустому месту или щёлкай по UV-граням."
+                else ->
+                    "Выделенные UV можно перемещать совместно. Рамка выбирает грани разных кубов."
+            },
+            color = when {
+                textureState.isError || operationError != null ->
+                    StudioColors.Error
+                selectedFaces.isNotEmpty() ->
+                    StudioColors.AccentHover
+                else ->
+                    StudioColors.TextMuted
+            },
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 2
+        )
+    }
+}
+
+/**
+ * Загружает PNG-текстуру.
+ */
+@Composable
+private fun rememberMultiUvTextureState(
+    textureFile: File?
+): MultiUvTextureState {
+    val path = textureFile?.absolutePath
+    val modified = textureFile?.lastModified() ?: 0L
+    val length = textureFile?.length() ?: 0L
+
+    val initialState = if (textureFile == null) {
+        MultiUvTextureState(
+            message = "PNG-текстура не подключена."
+        )
+    } else {
+        MultiUvTextureState(
+            loading = true
+        )
+    }
+
+    return produceState(
+        initialValue = initialState,
+        key1 = path,
+        key2 = modified,
+        key3 = length
+    ) {
+        if (textureFile == null) {
+            value = initialState
+            return@produceState
+        }
+
+        value = MultiUvTextureState(
+            loading = true
+        )
+
+        try {
+            val image = withContext(Dispatchers.IO) {
+                if (!textureFile.isFile) {
+                    throw IOException(
+                        "Файл текстуры не найден."
+                    )
+                }
+
+                val fileSize = textureFile.length()
+
+                if (fileSize <= 0L) {
+                    throw IOException(
+                        "Файл текстуры пуст."
+                    )
+                }
+
+                if (fileSize > MULTI_UV_MAX_TEXTURE_BYTES) {
+                    throw IOException(
+                        "Текстура превышает лимит 64 MB."
+                    )
+                }
+
+                val bytes = textureFile.readBytes()
+
+                if (
+                    bytes.size.toLong() != fileSize ||
+                    bytes.size.toLong() > MULTI_UV_MAX_TEXTURE_BYTES
+                ) {
+                    throw IOException(
+                        "Размер текстуры изменился во время чтения."
+                    )
+                }
+
+                Image.makeFromEncoded(
+                    bytes
+                ).toComposeImageBitmap()
+            }
+
+            value = MultiUvTextureState(
+                image = image
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            value = MultiUvTextureState(
+                message = error.message
+                    ?: "Не удалось загрузить PNG-текстуру.",
+                isError = true
+            )
+        }
+    }.value
+}
+
+/**
+ * Рассчитывает трансформацию общей текстуры.
+ */
+private fun createMultiUvTransform(
+    canvasWidth: Float,
+    canvasHeight: Float,
+    textureWidth: Int,
+    textureHeight: Int,
+    zoom: Float
+): MultiUvTransform? {
+    if (
+        canvasWidth <= 0f ||
+        canvasHeight <= 0f ||
+        textureWidth <= 0 ||
+        textureHeight <= 0
+    ) {
+        return null
+    }
+
+    val fitScale = min(
+        canvasWidth / textureWidth,
+        canvasHeight / textureHeight
+    )
+
+    val scale = fitScale * zoom
+
+    if (!scale.isFinite() || scale <= 0f) {
+        return null
+    }
+
+    val displayWidth = textureWidth * scale
+    val displayHeight = textureHeight * scale
+
+    return MultiUvTransform(
+        scale = scale,
+        offsetX = (canvasWidth - displayWidth) * 0.5f,
+        offsetY = (canvasHeight - displayHeight) * 0.5f,
+        textureWidth = textureWidth,
+        textureHeight = textureHeight
+    )
+}
+
+/**
+ * Находит UV-грань под курсором среди нескольких кубов.
+ */
+private fun findMultiUvFaceAt(
+    position: Offset,
+    cubes: List<IndexedValue<GeckoGeometryLoader.Cube>>,
+    transform: MultiUvTransform
+): FaceRef? {
+    val uvPosition = transform.toUv(position)
+
+    val candidates = cubes.flatMap { indexed ->
+        GeckoUvMapper.resolve(indexed.value)
+            .mapNotNull { (face, faceUv) ->
+                val corners = GeckoUvMapper.corners(faceUv)
+
+                if (!isMultiUvPointInsidePolygon(uvPosition, corners)) {
+                    return@mapNotNull null
+                }
+
+                val minX = corners.minOf { it.x }
+                val maxX = corners.maxOf { it.x }
+                val minY = corners.minOf { it.y }
+                val maxY = corners.maxOf { it.y }
+
+                val area = abs(
+                    (maxX - minX) * (maxY - minY)
+                )
+
+                Triple(
+                    FaceRef(
+                        cubeIndex = indexed.index,
+                        face = face
+                    ),
+                    area,
+                    indexed.index
+                )
+            }
+    }
+
+    return candidates
+        .minWithOrNull(
+            compareBy<Triple<FaceRef, Float, Int>> { it.second }
+                .thenBy { it.third }
+        )
+        ?.first
+}
+
+/**
+ * Проверяет попадание точки внутрь UV-полигона.
+ */
+private fun isMultiUvPointInsidePolygon(
+    point: GeckoGeometryLoader.Vec2,
+    polygon: List<GeckoGeometryLoader.Vec2>
+): Boolean {
+    if (polygon.size < 3) {
+        return false
+    }
+
+    var inside = false
+    var previousIndex = polygon.lastIndex
+
+    for (index in polygon.indices) {
+        val current = polygon[index]
+        val previous = polygon[previousIndex]
+
+        val intersects = (
+                (current.y > point.y) !=
+                        (previous.y > point.y)
+                ) && (
+                point.x <
+                        (previous.x - current.x) *
+                        (point.y - current.y) /
+                        (previous.y - current.y) +
+                        current.x
+                )
+
+        if (intersects) {
+            inside = !inside
+        }
+
+        previousIndex = index
+    }
+
+    return inside
+}
