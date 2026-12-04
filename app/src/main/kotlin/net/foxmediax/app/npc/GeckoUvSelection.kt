@@ -7,30 +7,49 @@ import kotlin.math.min
 
 /**
  * Геометрия рамочного выделения UV-граней.
- *
- * Выбираются только грани, все четыре угла которых
- * полностью находятся внутри прямоугольника выделения.
  */
 object GeckoUvSelection {
 
     private const val EDGE_TOLERANCE = 0.001f
 
     /**
-     * Возвращает грани, полностью попавшие в прямоугольник.
-     *
-     * first и second могут задавать противоположные углы
-     * в любом порядке.
-     *
-     * Учитываются:
-     * - отрицательные размеры UV;
-     * - uv_rotation;
-     * - зеркальная Box UV-развёртка.
+     * Ссылка на UV-грань конкретного куба.
+     */
+    data class FaceRef(
+        val cubeIndex: Int,
+        val face: GeckoUvMapper.Face
+    )
+
+    /**
+     * Выделяет грани одного куба.
      */
     fun selectFullyContainedFaces(
         cube: Cube,
         first: Vec2,
         second: Vec2
     ): Set<GeckoUvMapper.Face> {
+        return selectFullyContainedFaces(
+            cubes = mapOf(0 to cube),
+            first = first,
+            second = second
+        ).mapTo(linkedSetOf()) {
+            it.face
+        }
+    }
+
+    /**
+     * Выделяет грани нескольких кубов.
+     *
+     * Выбираются только грани, все четыре угла которых
+     * полностью находятся внутри прямоугольника.
+     *
+     * Индекс куба сохраняется в каждом результате.
+     */
+    fun selectFullyContainedFaces(
+        cubes: Map<Int, Cube>,
+        first: Vec2,
+        second: Vec2
+    ): Set<FaceRef> {
         require(
             first.x.isFinite() &&
                     first.y.isFinite() &&
@@ -52,8 +71,14 @@ object GeckoUvSelection {
             return emptySet()
         }
 
-        return GeckoUvMapper.resolve(cube)
-            .mapNotNull { (face, faceUv) ->
+        val result = linkedSetOf<FaceRef>()
+
+        cubes.toSortedMap().forEach { (cubeIndex, cube) ->
+            require(cubeIndex >= 0) {
+                "Индекс куба не может быть отрицательным."
+            }
+
+            GeckoUvMapper.resolve(cube).forEach { (face, faceUv) ->
                 val corners = GeckoUvMapper.corners(faceUv)
 
                 val isFullyContained = corners.size == 4 &&
@@ -65,11 +90,14 @@ object GeckoUvSelection {
                         }
 
                 if (isFullyContained) {
-                    face
-                } else {
-                    null
+                    result += FaceRef(
+                        cubeIndex = cubeIndex,
+                        face = face
+                    )
                 }
             }
-            .toSet()
+        }
+
+        return result
     }
 }
