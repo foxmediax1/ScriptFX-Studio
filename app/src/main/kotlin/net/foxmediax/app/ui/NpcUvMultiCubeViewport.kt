@@ -37,6 +37,7 @@ import net.foxmediax.app.npc.GeckoGeometryLoader
 import net.foxmediax.app.npc.GeckoUvMapper
 import net.foxmediax.app.npc.GeckoUvSelection
 import net.foxmediax.app.npc.GeckoUvMultiCubeEditor
+import net.foxmediax.app.npc.GeckoUvGroupEditor
 import net.foxmediax.app.npc.GeckoUvSelection.FaceRef
 import org.jetbrains.skia.Image
 import java.io.File
@@ -128,6 +129,10 @@ private enum class MultiUvDragMode {
  * - выделение конкретных граней разных кубов;
  * - рамочное выделение по общей текстуре;
  * - перемещение UV-группы между кубами;
+ * - групповое выравнивание;
+ * - групповое распределение;
+ * - масштабирование относительно общего центра;
+ * - поворот относительно общего центра;
  * - Box UV и per-face UV;
  * - отрицательные размеры UV;
  * - UV-повороты.
@@ -152,12 +157,6 @@ fun NpcUvMultiCubeViewport(
 
     val cubeIndices = remember(visibleCubes) {
         visibleCubes.map { it.index }
-    }
-
-    val cubeMap = remember(visibleCubes) {
-        visibleCubes.associate {
-            it.index to it.value
-        }
     }
 
     val textureState = rememberMultiUvTextureState(
@@ -199,6 +198,113 @@ fun NpcUvMultiCubeViewport(
     val latestTextureState = rememberUpdatedState(textureState)
     val latestZoom = rememberUpdatedState(zoom)
     val latestOnUvsChanged = rememberUpdatedState(onUvsChanged)
+
+    /**
+     * Выполняет операцию над текущим выделением.
+     *
+     * Результат передаётся наружу одной картой,
+     * чтобы NpcModelWorkspace записал все изменения
+     * одной операцией в историю модели.
+     */
+    fun runGroupOperation(
+        failureMessage: String,
+        operation: (
+            Map<Int, GeckoGeometryLoader.Cube>,
+            Set<FaceRef>
+        ) -> Map<Int, GeckoGeometryLoader.CubeUv>
+    ) {
+        val currentSelection = latestSelectedFaces.value
+
+        if (currentSelection.size < 2) {
+            operationError = "Выдели минимум две UV-грани."
+            return
+        }
+
+        val currentCubes = latestCubes.value.associate {
+            it.index to it.value
+        }
+
+        val result = runCatching {
+            operation(
+                currentCubes,
+                currentSelection
+            )
+        }
+
+        result.onSuccess { updates ->
+            if (updates.isEmpty()) {
+                operationError = null
+                return@onSuccess
+            }
+
+            runCatching {
+                latestOnUvsChanged.value(updates)
+            }.onSuccess {
+                operationError = null
+            }.onFailure { error ->
+                operationError = error.message
+                    ?: "Не удалось применить UV-изменения."
+            }
+        }.onFailure { error ->
+            operationError = error.message
+                ?: failureMessage
+        }
+    }
+
+    /**
+     * Выполняет групповое выравнивание или распределение.
+     */
+    fun applyAlignment(
+        operation: GeckoUvGroupEditor.Operation
+    ) {
+        runGroupOperation(
+            failureMessage = "Не удалось выполнить операцию выравнивания."
+        ) { currentCubes, currentFaces ->
+            GeckoUvMultiCubeEditor.apply(
+                cubes = currentCubes,
+                faces = currentFaces,
+                operation = operation
+            )
+        }
+    }
+
+    /**
+     * Масштабирует выделенную группу равномерно.
+     */
+    fun scaleSelection(
+        factor: Float
+    ) {
+        runGroupOperation(
+            failureMessage = "Не удалось масштабировать UV-группу."
+        ) { currentCubes, currentFaces ->
+            GeckoUvMultiCubeEditor.scaleFaces(
+                cubes = currentCubes,
+                faces = currentFaces,
+                scaleU = factor,
+                scaleV = factor
+            )
+        }
+    }
+
+    /**
+     * Поворачивает выделенную группу.
+     */
+    fun rotateSelection(
+        quarterTurns: Int
+    ) {
+        runGroupOperation(
+            failureMessage = "Не удалось повернуть UV-группу."
+        ) { currentCubes, currentFaces ->
+            GeckoUvMultiCubeEditor.rotateFaces(
+                cubes = currentCubes,
+                faces = currentFaces,
+                quarterTurnsClockwise = quarterTurns
+            )
+        }
+    }
+
+    val canTransform = selectedFaces.size >= 2
+    val canDistribute = selectedFaces.size >= 3
 
     Column(
         modifier = modifier
@@ -647,6 +753,7 @@ fun NpcUvMultiCubeViewport(
                     }.toSet()
 
                     activeFace = selectedFaces.lastOrNull()
+                    operationError = null
                 },
                 enabled = selectedFaces.size != visibleCubes.sumOf {
                     GeckoUvMapper.resolve(it.value).size
@@ -666,6 +773,7 @@ fun NpcUvMultiCubeViewport(
                 onClick = {
                     selectedFaces = emptySet()
                     activeFace = null
+                    operationError = null
                 },
                 enabled = selectedFaces.isNotEmpty(),
                 contentPadding = PaddingValues(
@@ -677,6 +785,173 @@ fun NpcUvMultiCubeViewport(
                     "Снять",
                     style = MaterialTheme.typography.labelSmall
                 )
+            }
+        }
+
+        // Выравнивание по горизонтали.
+        Text(
+            "Выравнивание по горизонтали",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            MultiUvActionButton(
+                text = "Слева",
+                enabled = canTransform
+            ) {
+                applyAlignment(
+                    GeckoUvGroupEditor.Operation.ALIGN_LEFT
+                )
+            }
+
+            MultiUvActionButton(
+                text = "Центр",
+                enabled = canTransform
+            ) {
+                applyAlignment(
+                    GeckoUvGroupEditor.Operation.ALIGN_CENTER_X
+                )
+            }
+
+            MultiUvActionButton(
+                text = "Справа",
+                enabled = canTransform
+            ) {
+                applyAlignment(
+                    GeckoUvGroupEditor.Operation.ALIGN_RIGHT
+                )
+            }
+        }
+
+        // Выравнивание по вертикали.
+        Text(
+            "Выравнивание по вертикали",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            MultiUvActionButton(
+                text = "Сверху",
+                enabled = canTransform
+            ) {
+                applyAlignment(
+                    GeckoUvGroupEditor.Operation.ALIGN_TOP
+                )
+            }
+
+            MultiUvActionButton(
+                text = "Центр",
+                enabled = canTransform
+            ) {
+                applyAlignment(
+                    GeckoUvGroupEditor.Operation.ALIGN_CENTER_Y
+                )
+            }
+
+            MultiUvActionButton(
+                text = "Снизу",
+                enabled = canTransform
+            ) {
+                applyAlignment(
+                    GeckoUvGroupEditor.Operation.ALIGN_BOTTOM
+                )
+            }
+        }
+
+        // Равномерное распределение.
+        Text(
+            "Распределение",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            MultiUvActionButton(
+                text = "По X",
+                enabled = canDistribute
+            ) {
+                applyAlignment(
+                    GeckoUvGroupEditor.Operation.DISTRIBUTE_X
+                )
+            }
+
+            MultiUvActionButton(
+                text = "По Y",
+                enabled = canDistribute
+            ) {
+                applyAlignment(
+                    GeckoUvGroupEditor.Operation.DISTRIBUTE_Y
+                )
+            }
+        }
+
+        // Масштабирование относительно общего центра.
+        Text(
+            "Масштаб группы",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            MultiUvActionButton(
+                text = "−10%",
+                enabled = canTransform
+            ) {
+                scaleSelection(0.9f)
+            }
+
+            MultiUvActionButton(
+                text = "+10%",
+                enabled = canTransform
+            ) {
+                scaleSelection(1.1f)
+            }
+        }
+
+        // Поворот относительно общего центра.
+        Text(
+            "Поворот группы",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            MultiUvActionButton(
+                text = "90°",
+                enabled = canTransform
+            ) {
+                rotateSelection(1)
+            }
+
+            MultiUvActionButton(
+                text = "180°",
+                enabled = canTransform
+            ) {
+                rotateSelection(2)
+            }
+
+            MultiUvActionButton(
+                text = "270°",
+                enabled = canTransform
+            ) {
+                rotateSelection(3)
             }
         }
 
@@ -730,7 +1005,7 @@ fun NpcUvMultiCubeViewport(
                 selectedFaces.isEmpty() ->
                     "Перетащи рамку по пустому месту или щёлкай по UV-граням."
                 else ->
-                    "Выделенные UV можно перемещать совместно. Рамка выбирает грани разных кубов."
+                    "Выделение можно перемещать, выравнивать, распределять, масштабировать и поворачивать."
             },
             color = when {
                 textureState.isError || operationError != null ->
@@ -742,6 +1017,33 @@ fun NpcUvMultiCubeViewport(
             },
             style = MaterialTheme.typography.labelSmall,
             maxLines = 2
+        )
+    }
+}
+
+/**
+ * Компактная кнопка операции UV-редактора.
+ */
+@Composable
+private fun MultiUvActionButton(
+    text: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(
+            horizontal = 5.dp,
+            vertical = 0.dp
+        ),
+        modifier = Modifier.heightIn(
+            min = 28.dp
+        )
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall
         )
     }
 }
