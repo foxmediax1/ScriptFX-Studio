@@ -199,14 +199,12 @@ class GeckoUvGroupEditorTest {
         val south = bounds(updatedCube, Face.SOUTH)
         val east = bounds(updatedCube, Face.EAST)
 
-        // Первая и последняя грани остаются на месте.
         assertEquals(0f, north.minU, 0.001f)
         assertEquals(2f, north.maxU, 0.001f)
 
         assertEquals(15f, east.minU, 0.001f)
         assertEquals(17f, east.maxU, 0.001f)
 
-        // Между всеми соседними гранями одинаковый зазор.
         assertEquals(6.5f, south.minU, 0.001f)
         assertEquals(10.5f, south.maxU, 0.001f)
 
@@ -397,7 +395,7 @@ class GeckoUvGroupEditorTest {
     }
 
     @Test
-    fun `scales selected faces around common group center`() {
+    fun `scales selected faces using their actual corners`() {
         val cube = createCube(
             faces = mapOf(
                 Face.NORTH to CubeFaceUv(
@@ -417,77 +415,144 @@ class GeckoUvGroupEditorTest {
             )
         )
 
-        val originalEast = cube.uv.faces.getValue("east")
+        val selected = setOf(
+            Face.NORTH,
+            Face.SOUTH
+        )
+
+        val originalFaces = GeckoUvMapper.resolve(cube)
+        val originalEast = originalFaces.getValue(Face.EAST)
+
+        val originalSelectedCorners = selected.associateWith { face ->
+            GeckoUvMapper.corners(
+                originalFaces.getValue(face)
+            )
+        }
+
+        val allSelectedPoints = originalSelectedCorners.values.flatten()
+
+        val centerU = (
+                allSelectedPoints.minOf { it.x } +
+                        allSelectedPoints.maxOf { it.x }
+                ) * 0.5f
+
+        val centerV = (
+                allSelectedPoints.minOf { it.y } +
+                        allSelectedPoints.maxOf { it.y }
+                ) * 0.5f
+
+        val scaleU = 2f
+        val scaleV = 0.5f
+
+        val expectedCorners = originalSelectedCorners.mapValues { (_, corners) ->
+            corners.map { point ->
+                Vec2(
+                    x = centerU + (point.x - centerU) * scaleU,
+                    y = centerV + (point.y - centerV) * scaleV
+                )
+            }
+        }
 
         val updatedUv = GeckoUvGroupEditor.scale(
             cube = cube,
-            faces = setOf(Face.NORTH, Face.SOUTH),
-            scaleU = 2f,
-            scaleV = 0.5f
+            faces = selected,
+            scaleU = scaleU,
+            scaleV = scaleV
         )
 
         val updatedCube = cube.copy(
             uv = updatedUv ?: error("Ожидалось изменение UV.")
         )
 
-        val north = updatedCube.uv.faces.getValue("north")
-        val south = updatedCube.uv.faces.getValue("south")
+        val updatedFaces = GeckoUvMapper.resolve(updatedCube)
 
-        assertEquals(
-            Vec2(-4f, 0.5f),
-            north.uv
-        )
-
-        assertEquals(
-            Vec2(4f, 1f),
-            north.uvSize
-        )
-
-        assertEquals(
-            90,
-            north.uvRotation
-        )
-
-        assertEquals(
-            Vec2(12f, 0.5f),
-            south.uv
-        )
-
-        assertEquals(
-            Vec2(-4f, 1f),
-            south.uvSize
-        )
-
-        assertEquals(
-            270,
-            south.uvRotation
-        )
+        for (face in selected) {
+            assertVec2ListNear(
+                expected = expectedCorners.getValue(face),
+                actual = GeckoUvMapper.corners(
+                    updatedFaces.getValue(face)
+                )
+            )
+        }
 
         // Невыбранная грань не изменяется.
         assertEquals(
             originalEast,
-            updatedCube.uv.faces.getValue("east")
+            updatedFaces.getValue(Face.EAST)
+        )
+    }
+
+    @Test
+    fun `scales partial box uv selection and converts it to per face`() {
+        val cube = createBoxCube(
+            origin = Vec2(4f, 5f)
         )
 
-        // Центр всей группы остаётся прежним.
-        val northBounds = bounds(updatedCube, Face.NORTH)
-        val southBounds = bounds(updatedCube, Face.SOUTH)
+        val originalFaces = GeckoUvMapper.resolve(cube)
 
-        assertEquals(
-            4f,
-            (
-                    northBounds.minU + southBounds.maxU
-                    ) * 0.5f,
-            0.001f
+        val selected = setOf(
+            Face.NORTH,
+            Face.EAST
         )
 
-        assertEquals(
-            1f,
-            (
-                    northBounds.minV + southBounds.maxV
-                    ) * 0.5f,
-            0.001f
+        val originalCorners = selected.associateWith { face ->
+            GeckoUvMapper.corners(
+                originalFaces.getValue(face)
+            )
+        }
+
+        val points = originalCorners.values.flatten()
+
+        val centerU = (
+                points.minOf { it.x } +
+                        points.maxOf { it.x }
+                ) * 0.5f
+
+        val centerV = (
+                points.minOf { it.y } +
+                        points.maxOf { it.y }
+                ) * 0.5f
+
+        val expectedCorners = originalCorners.mapValues { (_, corners) ->
+            corners.map { point ->
+                Vec2(
+                    x = centerU + (point.x - centerU) * 1.5f,
+                    y = centerV + (point.y - centerV) * 0.75f
+                )
+            }
+        }
+
+        val updatedUv = GeckoUvGroupEditor.scale(
+            cube = cube,
+            faces = selected,
+            scaleU = 1.5f,
+            scaleV = 0.75f
         )
+
+        val updatedCube = cube.copy(
+            uv = updatedUv ?: error("Ожидалось изменение UV.")
+        )
+
+        assertNull(updatedCube.uv.boxUv)
+        assertEquals(6, updatedCube.uv.faces.size)
+
+        val updatedFaces = GeckoUvMapper.resolve(updatedCube)
+
+        for (face in originalFaces.keys) {
+            if (face in selected) {
+                assertVec2ListNear(
+                    expected = expectedCorners.getValue(face),
+                    actual = GeckoUvMapper.corners(
+                        updatedFaces.getValue(face)
+                    )
+                )
+            } else {
+                assertEquals(
+                    originalFaces.getValue(face),
+                    updatedFaces.getValue(face)
+                )
+            }
+        }
     }
 
     @Test
@@ -541,7 +606,6 @@ class GeckoUvGroupEditorTest {
 
         val originalFaces = GeckoUvMapper.resolve(cube)
 
-        // Центр объединённой группы: (4, 2).
         val center = Vec2(4f, 2f)
 
         val updatedUv = GeckoUvGroupEditor.rotate(
