@@ -13,6 +13,7 @@ import net.foxmediax.app.npc.GeckoGeometryLoader.Vec2
 import net.foxmediax.app.npc.GeckoGeometryLoader.Vec3
 import net.foxmediax.app.npc.GeckoUvMapper.Face
 import net.foxmediax.app.npc.GeckoUvMultiCubeResizeEditor.Handle
+import net.foxmediax.app.npc.GeckoUvSelection.FaceRef
 
 class GeckoUvMultiCubeResizeEditorTest {
 
