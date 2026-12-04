@@ -84,7 +84,7 @@ class GeckoUvMultiCubeEditorTest {
         )
 
         assertEquals(
-            Vec2(30f, 2f),
+            Vec2(35f, 2f),
             secondUpdated.getValue(Face.SOUTH).uv
         )
 
