@@ -134,6 +134,8 @@ private enum class MultiUvDragMode {
  * - перемещение UV-группы между кубами;
  * - панорамирование холста;
  * - масштабирование текстуры;
+ * - пиксельную сетку;
+ * - привязку UV к целым пикселям;
  * - групповое выравнивание;
  * - групповое распределение;
  * - масштабирование относительно общего центра;
@@ -193,6 +195,13 @@ fun NpcUvMultiCubeViewport(
         mutableStateOf(false)
     }
 
+    var pixelSnapEnabled by remember(
+        textureFile?.absolutePath,
+        cubeIndices
+    ) {
+        mutableStateOf(false)
+    }
+
     var zoom by remember(
         textureFile?.absolutePath,
         textureWidth,
@@ -220,6 +229,8 @@ fun NpcUvMultiCubeViewport(
     val latestPanOffset = rememberUpdatedState(panOffset)
     val latestMarqueeSelectionEnabled =
         rememberUpdatedState(marqueeSelectionEnabled)
+    val latestPixelSnapEnabled =
+        rememberUpdatedState(pixelSnapEnabled)
     val latestOnUvsChanged = rememberUpdatedState(onUvsChanged)
 
     /**
@@ -425,11 +436,16 @@ fun NpcUvMultiCubeViewport(
                     var dragStartPan = Offset.Zero
                     var draggingFaces: Set<FaceRef> = emptySet()
 
+                    // Суммарное округлённое смещение от начала
+                    // перетаскивания. Нужно для плавного pixel snap.
+                    var previousSnappedDelta = Offset.Zero
+
                     detectDragGestures(
                         onDragStart = { position ->
                             dragMode = MultiUvDragMode.NONE
                             draggingFaces = emptySet()
                             selectionRectangle = null
+                            previousSnappedDelta = Offset.Zero
 
                             if (latestTextureState.value.image == null) {
                                 return@detectDragGestures
@@ -529,11 +545,13 @@ fun NpcUvMultiCubeViewport(
                             selectionRectangle = null
                             dragMode = MultiUvDragMode.NONE
                             draggingFaces = emptySet()
+                            previousSnappedDelta = Offset.Zero
                         },
                         onDragCancel = {
                             selectionRectangle = null
                             dragMode = MultiUvDragMode.NONE
                             draggingFaces = emptySet()
+                            previousSnappedDelta = Offset.Zero
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
@@ -583,14 +601,49 @@ fun NpcUvMultiCubeViewport(
                                 panOffset = latestPanOffset.value
                             ) ?: return@detectDragGestures
 
-                            val deltaU = dragAmount.x / transform.scale
-                            val deltaV = dragAmount.y / transform.scale
+                            val delta = if (latestPixelSnapEnabled.value) {
+                                // Округляем общее смещение, а не каждый
+                                // отдельный кадр мыши. Поэтому движение
+                                // не теряет мелкие перемещения.
+                                val totalDelta = change.position - dragStart
+
+                                val snappedTotal = Offset(
+                                    x = (
+                                            totalDelta.x / transform.scale
+                                            ).roundToInt().toFloat(),
+                                    y = (
+                                            totalDelta.y / transform.scale
+                                            ).roundToInt().toFloat()
+                                )
+
+                                val incremental = Offset(
+                                    x = snappedTotal.x -
+                                            previousSnappedDelta.x,
+                                    y = snappedTotal.y -
+                                            previousSnappedDelta.y
+                                )
+
+                                previousSnappedDelta = snappedTotal
+                                incremental
+                            } else {
+                                Offset(
+                                    x = dragAmount.x / transform.scale,
+                                    y = dragAmount.y / transform.scale
+                                )
+                            }
+
+                            val deltaU = delta.x
+                            val deltaV = delta.y
 
                             if (
                                 !deltaU.isFinite() ||
                                 !deltaV.isFinite() ||
                                 draggingFaces.isEmpty()
                             ) {
+                                return@detectDragGestures
+                            }
+
+                            if (deltaU == 0f && deltaV == 0f) {
                                 return@detectDragGestures
                             }
 
@@ -665,6 +718,94 @@ fun NpcUvMultiCubeViewport(
                         FilterQuality.Low
                     }
                 )
+            }
+
+            // Пиксельная сетка текстуры.
+            //
+            // При обычном масштабе отображается сетка
+            // через каждые 16 пикселей.
+            //
+            // При сильном увеличении небольшой текстуры
+            // отображается граница каждого пикселя.
+            val fineGridEnabled =
+                textureWidth <= 256 &&
+                        textureHeight <= 256 &&
+                        transform.scale >= 2f
+
+            val gridStep = if (fineGridEnabled) {
+                1
+            } else {
+                16
+            }
+
+            if (
+                textureWidth <= 1024 &&
+                textureHeight <= 1024 &&
+                transform.scale >= 0.15f
+            ) {
+                for (u in gridStep..textureWidth step gridStep) {
+                    val x = transform.offsetX +
+                            u * transform.scale
+
+                    val isMajorLine = u % 16 == 0
+
+                    drawLine(
+                        color = if (isMajorLine) {
+                            Color(0x665F6175)
+                        } else {
+                            Color(0x224A4A58)
+                        },
+                        start = Offset(
+                            x,
+                            transform.offsetY
+                        ),
+                        end = Offset(
+                            x,
+                            transform.offsetY +
+                                    transform.displayHeight
+                        ),
+                        strokeWidth = if (isMajorLine) {
+                            0.8f
+                        } else {
+                            0.35f
+                        }
+                    )
+                }
+            }
+
+            if (
+                textureWidth <= 1024 &&
+                textureHeight <= 1024 &&
+                transform.scale >= 0.15f
+            ) {
+                for (v in gridStep..textureHeight step gridStep) {
+                    val y = transform.offsetY +
+                            v * transform.scale
+
+                    val isMajorLine = v % 16 == 0
+
+                    drawLine(
+                        color = if (isMajorLine) {
+                            Color(0x665F6175)
+                        } else {
+                            Color(0x224A4A58)
+                        },
+                        start = Offset(
+                            transform.offsetX,
+                            y
+                        ),
+                        end = Offset(
+                            transform.offsetX +
+                                    transform.displayWidth,
+                            y
+                        ),
+                        strokeWidth = if (isMajorLine) {
+                            0.8f
+                        } else {
+                            0.35f
+                        }
+                    )
+                }
             }
 
             // Граница текстуры.
@@ -865,6 +1006,45 @@ fun NpcUvMultiCubeViewport(
                     } else {
                         StudioColors.Text
                     }
+                )
+            }
+        }
+
+        // Привязка UV к пикселям текстуры.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                "Привязка к пикселям",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.weight(1f)
+            )
+
+            TextButton(
+                onClick = {
+                    pixelSnapEnabled = !pixelSnapEnabled
+                    operationError = null
+                },
+                contentPadding = PaddingValues(
+                    horizontal = 6.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    if (pixelSnapEnabled) {
+                        "Включена"
+                    } else {
+                        "Выключена"
+                    },
+                    color = if (pixelSnapEnabled) {
+                        StudioColors.AccentHover
+                    } else {
+                        StudioColors.Text
+                    },
+                    style = MaterialTheme.typography.labelSmall
                 )
             }
         }
@@ -1126,6 +1306,8 @@ fun NpcUvMultiCubeViewport(
                 operationError != null -> operationError!!
                 marqueeSelectionEnabled ->
                     "Рамочное выделение включено. Перетащи рамку по пустому месту."
+                pixelSnapEnabled ->
+                    "Привязка включена: UV перемещаются с шагом в один пиксель."
                 selectedFaces.isEmpty() ->
                     "Перетаскивай пустое место для перемещения холста. Щёлкай по UV-граням для выбора."
                 else ->
