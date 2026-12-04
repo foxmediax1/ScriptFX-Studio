@@ -299,8 +299,12 @@ object GeckoUvGroupEditor {
      * - 1.1f — увеличение на 10%;
      * - 1.0f — без изменения.
      *
-     * Размеры каждой грани масштабируются вместе с её положением.
-     * Отрицательные UV-размеры и uv_rotation сохраняются.
+     * Масштабируются фактические четыре угла каждой грани.
+     * После преобразования прямоугольник восстанавливается
+     * с подходящим uv_rotation.
+     *
+     * Такой подход сохраняет соответствие UV-вершин модели
+     * даже при отрицательных размерах и поворотах.
      *
      * Box UV преобразуется в per-face UV.
      */
@@ -357,33 +361,31 @@ object GeckoUvGroupEditor {
         )
 
         selectedFaces.forEach { face ->
-            val currentFace = updatedFaces[face.key]
+            val currentFace = resolvedFaces[face]
                 ?: return@forEach
 
-            val updatedUv = Vec2(
-                x = centerU +
-                        (currentFace.uv.x - centerU) * scaleU,
-                y = centerV +
-                        (currentFace.uv.y - centerV) * scaleV
-            )
-
-            val updatedSize = Vec2(
-                x = currentFace.uvSize.x * scaleU,
-                y = currentFace.uvSize.y * scaleV
-            )
+            val scaledCorners = GeckoUvMapper
+                .corners(currentFace)
+                .map { corner ->
+                    scalePoint(
+                        point = corner,
+                        centerU = centerU,
+                        centerV = centerV,
+                        scaleU = scaleU,
+                        scaleV = scaleV
+                    )
+                }
 
             require(
-                updatedUv.x.isFinite() &&
-                        updatedUv.y.isFinite() &&
-                        updatedSize.x.isFinite() &&
-                        updatedSize.y.isFinite()
+                scaledCorners.all {
+                    it.x.isFinite() && it.y.isFinite()
+                }
             ) {
-                "Результат масштабирования UV выходит за допустимый диапазон."
+                "Результат масштабирования UV содержит недопустимые координаты."
             }
 
-            updatedFaces[face.key] = currentFace.copy(
-                uv = updatedUv,
-                uvSize = updatedSize
+            updatedFaces[face.key] = faceUvFromCorners(
+                corners = scaledCorners
             )
         }
 
@@ -404,8 +406,7 @@ object GeckoUvGroupEditor {
      * - 0 — без изменения.
      *
      * Поворот выполняется в координатах текстуры.
-     * Поскольку UV-грань остаётся прямоугольной,
-     * координаты и uv_rotation пересчитываются так,
+     * Координаты и uv_rotation пересчитываются так,
      * чтобы сохранить соответствие вершин модели.
      *
      * Box UV преобразуется в per-face UV.
@@ -469,11 +470,9 @@ object GeckoUvGroupEditor {
                     )
                 }
 
-            val updatedFace = faceUvFromCorners(
+            updatedFaces[face.key] = faceUvFromCorners(
                 corners = rotatedCorners
             )
-
-            updatedFaces[face.key] = updatedFace
         }
 
         return CubeUv(
@@ -618,6 +617,22 @@ object GeckoUvGroupEditor {
     }
 
     /**
+     * Масштабирует точку относительно центра группы.
+     */
+    private fun scalePoint(
+        point: Vec2,
+        centerU: Float,
+        centerV: Float,
+        scaleU: Float,
+        scaleV: Float
+    ): Vec2 {
+        return Vec2(
+            x = centerU + (point.x - centerU) * scaleU,
+            y = centerV + (point.y - centerV) * scaleV
+        )
+    }
+
+    /**
      * Поворачивает точку на указанное количество четвертей оборота.
      *
      * Положительное направление — по часовой стрелке
@@ -651,8 +666,8 @@ object GeckoUvGroupEditor {
      * Подбирает uv_rotation, при котором GeckoUvMapper.corners()
      * возвращает исходный порядок углов.
      *
-     * Это позволяет поворачивать UV-островки, не теряя
-     * соответствие UV-координат вершинам модели.
+     * Это позволяет масштабировать и поворачивать UV-грань,
+     * не теряя соответствие UV-координат вершинам модели.
      */
     private fun faceUvFromCorners(
         corners: List<Vec2>
@@ -719,7 +734,7 @@ object GeckoUvGroupEditor {
         }
 
         error(
-            "Не удалось восстановить прямоугольную UV-грань после поворота."
+            "Не удалось восстановить прямоугольную UV-грань после преобразования."
         )
     }
 
