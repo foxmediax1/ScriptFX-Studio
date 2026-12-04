@@ -315,6 +315,73 @@ fun NpcModelWorkspace(
         )
     }
 
+    /**
+     * Обновляет UV сразу нескольких кубов.
+     *
+     * Все UV-изменения сначала применяются к одной
+     * промежуточной геометрии, после чего записываются
+     * в историю одной общей операцией.
+     *
+     * Последовательные движения одной и той же группы
+     * объединяются по mergeKey.
+     */
+    fun updateCubeUvs(
+        boneName: String,
+        updates: Map<Int, GeckoGeometryLoader.CubeUv>
+    ) {
+        if (updates.isEmpty() || isSavingModel) {
+            return
+        }
+
+        val current = editableGeometry ?: return
+
+        val bone = current.bones.firstOrNull {
+            it.name == boneName
+        } ?: return
+
+        // Защита от устаревших индексов после изменения структуры.
+        val validUpdates = updates
+            .toSortedMap()
+            .filterKeys {
+                it in bone.cubes.indices
+            }
+
+        if (validUpdates.isEmpty()) {
+            return
+        }
+
+        val updated = try {
+            validUpdates.entries.fold(current) { geometryState, entry ->
+                GeckoGeometryUvEditor.updateCubeUv(
+                    geometry = geometryState,
+                    boneName = boneName,
+                    cubeIndex = entry.key,
+                    uv = entry.value
+                )
+            }
+        } catch (error: Exception) {
+            saveMessage = error.message
+                ?: "Не удалось обновить UV выбранных кубов."
+
+            saveError = true
+            return
+        }
+
+        // Список индексов входит в ключ, чтобы движения
+        // разных групп не объединялись в одну операцию.
+        val mergeKey = buildString {
+            append("uv-group:")
+            append(boneName)
+            append(":")
+            append(validUpdates.keys.joinToString("-"))
+        }
+
+        commitGeometry(
+            updatedGeometry = updated,
+            mergeKey = mergeKey
+        )
+    }
+
     fun updateCube(
         boneName: String,
         cubeIndex: Int,
@@ -339,47 +406,6 @@ fun NpcModelWorkspace(
             )
         )
     }
-
-    /**
-     * Обновляет UV сразу нескольких кубов.
-     *
-     * Все изменения группы записываются одним состоянием
-     * истории и объединяются во время непрерывного перетаскивания.
-     */
-    fun updateCubeUvs(
-        boneName: String,
-        updates: Map<Int, GeckoGeometryLoader.CubeUv>
-    ) {
-        if (updates.isEmpty()) {
-            return
-        }
-
-        val current = editableGeometry ?: return
-
-        val sortedIndices = updates.keys.sorted()
-
-        val updated = sortedIndices.fold(current) { geometryState, cubeIndex ->
-            val uv = updates[cubeIndex]
-                ?: return@fold geometryState
-
-            GeckoGeometryUvEditor.updateCubeUv(
-                geometry = geometryState,
-                boneName = boneName,
-                cubeIndex = cubeIndex,
-                uv = uv
-            )
-        }
-
-        val selectionHash = sortedIndices.fold(1) { result, index ->
-            31 * result + index
-        }
-
-        commitGeometry(
-            updatedGeometry = updated,
-            mergeKey = "uv-group:$boneName:${sortedIndices.size}:$selectionHash"
-        )
-    }
-
 
     /**
      * Восстанавливает параметры исходного куба по sourceIndex.
@@ -855,6 +881,34 @@ fun NpcModelWorkspace(
         null
     }
 
+    // Собираем все выбранные кубы активной кости.
+    // Активный куб принудительно добавляется в выборку,
+    // даже если состояние группы временно не содержит его.
+    val uvSelectedCubes = if (structureBone != null) {
+        val validIndices = selectedCubeIndices
+            .filter { it in structureBone.cubes.indices }
+            .toMutableSet()
+
+        activeCubeIndex
+            ?.takeIf { it in structureBone.cubes.indices }
+            ?.let(validIndices::add)
+
+        validIndices
+            .sorted()
+            .mapNotNull { index ->
+                structureBone.cubes
+                    .getOrNull(index)
+                    ?.let { cube ->
+                        IndexedValue(
+                            index,
+                            cube
+                        )
+                    }
+            }
+    } else {
+        emptyList()
+    }
+
     Column(
         modifier = modifier
     ) {
@@ -967,28 +1021,50 @@ fun NpcModelWorkspace(
                 )
 
                 uvSelection?.let { (boneName, cubeIndex, cube) ->
-                    NpcUvViewport(
-                        cube = cube,
-                        textureFile = textureFile,
-                        textureWidth = editableGeometry
-                            ?.description
-                            ?.textureWidth
-                            ?: 64,
-                        textureHeight = editableGeometry
-                            ?.description
-                            ?.textureHeight
-                            ?: 64,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(230.dp),
-                        onUvChanged = { updatedUv ->
-                            updateCubeUv(
-                                boneName,
-                                cubeIndex,
-                                updatedUv
-                            )
-                        }
-                    )
+                    val uvTextureWidth = editableGeometry
+                        ?.description
+                        ?.textureWidth
+                        ?: 64
+
+                    val uvTextureHeight = editableGeometry
+                        ?.description
+                        ?.textureHeight
+                        ?: 64
+
+                    if (uvSelectedCubes.size > 1) {
+                        NpcUvMultiCubeViewport(
+                            cubes = uvSelectedCubes,
+                            textureFile = textureFile,
+                            textureWidth = uvTextureWidth,
+                            textureHeight = uvTextureHeight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(230.dp),
+                            onUvsChanged = { updates ->
+                                updateCubeUvs(
+                                    boneName,
+                                    updates
+                                )
+                            }
+                        )
+                    } else {
+                        NpcUvViewport(
+                            cube = cube,
+                            textureFile = textureFile,
+                            textureWidth = uvTextureWidth,
+                            textureHeight = uvTextureHeight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(230.dp),
+                            onUvChanged = { updatedUv ->
+                                updateCubeUv(
+                                    boneName,
+                                    cubeIndex,
+                                    updatedUv
+                                )
+                            }
+                        )
+                    }
                 }
             }
 
