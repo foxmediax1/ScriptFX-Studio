@@ -37,6 +37,7 @@ import net.foxmediax.app.npc.GeckoGeometryLoader
 import net.foxmediax.app.npc.GeckoUvMapper
 import net.foxmediax.app.npc.GeckoUvSelection
 import net.foxmediax.app.npc.GeckoUvMultiCubeEditor
+import net.foxmediax.app.npc.GeckoUvMultiCubeResizeEditor
 import net.foxmediax.app.npc.GeckoUvGroupEditor
 import net.foxmediax.app.npc.GeckoUvSelection.FaceRef
 import org.jetbrains.skia.Image
@@ -120,7 +121,8 @@ private enum class MultiUvDragMode {
     NONE,
     MOVE,
     SELECT_RECT,
-    PAN
+    PAN,
+    RESIZE
 }
 
 /**
@@ -136,6 +138,7 @@ private enum class MultiUvDragMode {
  * - масштабирование текстуры;
  * - пиксельную сетку;
  * - привязку UV к целым пикселям;
+ * - изменение размеров выделения восемью маркерами;
  * - групповое выравнивание;
  * - групповое распределение;
  * - масштабирование относительно общего центра;
@@ -188,6 +191,10 @@ fun NpcUvMultiCubeViewport(
         mutableStateOf<MultiUvRectangle?>(null)
     }
 
+    var activeResizeHandle by remember {
+        mutableStateOf<GeckoUvMultiCubeResizeEditor.Handle?>(null)
+    }
+
     var marqueeSelectionEnabled by remember(
         textureFile?.absolutePath,
         cubeIndices
@@ -227,10 +234,13 @@ fun NpcUvMultiCubeViewport(
     val latestTextureState = rememberUpdatedState(textureState)
     val latestZoom = rememberUpdatedState(zoom)
     val latestPanOffset = rememberUpdatedState(panOffset)
+
     val latestMarqueeSelectionEnabled =
         rememberUpdatedState(marqueeSelectionEnabled)
+
     val latestPixelSnapEnabled =
         rememberUpdatedState(pixelSnapEnabled)
+
     val latestOnUvsChanged = rememberUpdatedState(onUvsChanged)
 
     /**
@@ -440,12 +450,36 @@ fun NpcUvMultiCubeViewport(
                     // перетаскивания. Нужно для плавного pixel snap.
                     var previousSnappedDelta = Offset.Zero
 
+                    // Снимок исходных кубов на момент начала ресайза.
+                    var resizeStartCubes =
+                        emptyMap<Int, GeckoGeometryLoader.Cube>()
+
+                    var resizeBounds:
+                            GeckoUvMultiCubeResizeEditor.Bounds? = null
+
+                    var resizeAnchor: GeckoGeometryLoader.Vec2? = null
+
+                    var resizeHandle:
+                            GeckoUvMultiCubeResizeEditor.Handle? = null
+
+                    var resizeTransform: MultiUvTransform? = null
+
+                    var resizeFaces: Set<FaceRef> = emptySet()
+
                     detectDragGestures(
                         onDragStart = { position ->
                             dragMode = MultiUvDragMode.NONE
                             draggingFaces = emptySet()
                             selectionRectangle = null
                             previousSnappedDelta = Offset.Zero
+                            activeResizeHandle = null
+
+                            resizeStartCubes = emptyMap()
+                            resizeBounds = null
+                            resizeAnchor = null
+                            resizeHandle = null
+                            resizeTransform = null
+                            resizeFaces = emptySet()
 
                             if (latestTextureState.value.image == null) {
                                 return@detectDragGestures
@@ -463,6 +497,55 @@ fun NpcUvMultiCubeViewport(
                             dragStart = position
                             dragStartPan = latestPanOffset.value
 
+                            val currentCubes = latestCubes.value.associate {
+                                it.index to it.value
+                            }
+
+                            val currentSelection =
+                                latestSelectedFaces.value
+
+                            // Маркеры изменения размера имеют приоритет
+                            // над обычным перетаскиванием UV-граней.
+                            if (currentSelection.isNotEmpty()) {
+                                val handle = findMultiUvResizeHandleAt(
+                                    position = position,
+                                    cubes = currentCubes,
+                                    faces = currentSelection,
+                                    transform = transform,
+                                    hitRadius = 12f
+                                )
+
+                                if (handle != null) {
+                                    val bounds =
+                                        GeckoUvMultiCubeResizeEditor.calculateBounds(
+                                            cubes = currentCubes,
+                                            faces = currentSelection
+                                        )
+
+                                    if (bounds != null) {
+                                        resizeStartCubes = currentCubes
+                                        resizeBounds = bounds
+
+                                        resizeAnchor =
+                                            GeckoUvMultiCubeResizeEditor.oppositeAnchor(
+                                                bounds = bounds,
+                                                handle = handle
+                                            )
+
+                                        resizeHandle = handle
+                                        resizeTransform = transform
+                                        resizeFaces = currentSelection
+
+                                        activeResizeHandle = handle
+                                        draggingFaces = currentSelection
+                                        dragMode = MultiUvDragMode.RESIZE
+
+                                        operationError = null
+                                        return@detectDragGestures
+                                    }
+                                }
+                            }
+
                             val hitFace = findMultiUvFaceAt(
                                 position = position,
                                 cubes = latestCubes.value,
@@ -470,9 +553,6 @@ fun NpcUvMultiCubeViewport(
                             )
 
                             if (hitFace != null) {
-                                val currentSelection =
-                                    latestSelectedFaces.value
-
                                 if (hitFace !in currentSelection) {
                                     selectedFaces = setOf(hitFace)
                                     activeFace = hitFace
@@ -546,12 +626,51 @@ fun NpcUvMultiCubeViewport(
                             dragMode = MultiUvDragMode.NONE
                             draggingFaces = emptySet()
                             previousSnappedDelta = Offset.Zero
+                            activeResizeHandle = null
+
+                            resizeStartCubes = emptyMap()
+                            resizeBounds = null
+                            resizeAnchor = null
+                            resizeHandle = null
+                            resizeTransform = null
+                            resizeFaces = emptySet()
                         },
                         onDragCancel = {
+                            // Если изменение размеров было прервано,
+                            // возвращаем UV к состоянию перед началом жеста.
+                            if (dragMode == MultiUvDragMode.RESIZE) {
+                                val restore = resizeFaces
+                                    .map { it.cubeIndex }
+                                    .distinct()
+                                    .sorted()
+                                    .mapNotNull { cubeIndex ->
+                                        resizeStartCubes[cubeIndex]?.uv
+                                            ?.let { cubeIndex to it }
+                                    }
+                                    .toMap()
+
+                                if (restore.isNotEmpty()) {
+                                    runCatching {
+                                        latestOnUvsChanged.value(restore)
+                                    }.onFailure { error ->
+                                        operationError = error.message
+                                            ?: "Не удалось восстановить исходные UV."
+                                    }
+                                }
+                            }
+
                             selectionRectangle = null
                             dragMode = MultiUvDragMode.NONE
                             draggingFaces = emptySet()
                             previousSnappedDelta = Offset.Zero
+                            activeResizeHandle = null
+
+                            resizeStartCubes = emptyMap()
+                            resizeBounds = null
+                            resizeAnchor = null
+                            resizeHandle = null
+                            resizeTransform = null
+                            resizeFaces = emptySet()
                         },
                         onDrag = { change, dragAmount ->
                             change.consume()
@@ -589,6 +708,101 @@ fun NpcUvMultiCubeViewport(
                                     return@detectDragGestures
                                 }
 
+                                MultiUvDragMode.RESIZE -> {
+                                    val bounds = resizeBounds
+                                        ?: return@detectDragGestures
+
+                                    val handle = resizeHandle
+                                        ?: return@detectDragGestures
+
+                                    val anchor = resizeAnchor
+                                        ?: return@detectDragGestures
+
+                                    val transform = resizeTransform
+                                        ?: return@detectDragGestures
+
+                                    if (resizeFaces.isEmpty()) {
+                                        return@detectDragGestures
+                                    }
+
+                                    val pointer = transform.toUv(
+                                        change.position
+                                    )
+
+                                    val scaleResult = runCatching {
+                                        GeckoUvMultiCubeResizeEditor.calculateScale(
+                                            bounds = bounds,
+                                            handle = handle,
+                                            pointer = pointer,
+                                            pixelSnapEnabled =
+                                                latestPixelSnapEnabled.value
+                                        )
+                                    }
+
+                                    if (scaleResult.isFailure) {
+                                        operationError =
+                                            scaleResult.exceptionOrNull()?.message
+                                                ?: "Не удалось рассчитать размер UV-группы."
+
+                                        return@detectDragGestures
+                                    }
+
+                                    val scale = scaleResult.getOrThrow()
+
+                                    // Каждый кадр рассчитывается от исходного
+                                    // снимка, а не от результата предыдущего кадра.
+                                    val resizeResult = runCatching {
+                                        GeckoUvMultiCubeResizeEditor.resizeFromAnchor(
+                                            cubes = resizeStartCubes,
+                                            faces = resizeFaces,
+                                            scaleU = scale.u,
+                                            scaleV = scale.v,
+                                            anchor = anchor
+                                        )
+                                    }
+
+                                    if (resizeResult.isFailure) {
+                                        operationError =
+                                            resizeResult.exceptionOrNull()?.message
+                                                ?: "Не удалось изменить размер UV-группы."
+
+                                        return@detectDragGestures
+                                    }
+
+                                    val updates = resizeResult.getOrThrow()
+
+                                    // Постоянный набор индексов кубов.
+                                    // Это позволяет истории объединить весь жест
+                                    // в одну операцию Undo/Redo.
+                                    val completeUpdates = resizeFaces
+                                        .map { it.cubeIndex }
+                                        .distinct()
+                                        .sorted()
+                                        .mapNotNull { cubeIndex ->
+                                            val startCube =
+                                                resizeStartCubes[cubeIndex]
+                                                    ?: return@mapNotNull null
+
+                                            cubeIndex to (
+                                                    updates[cubeIndex] ?: startCube.uv
+                                                    )
+                                        }
+                                        .toMap()
+
+                                    if (completeUpdates.isNotEmpty()) {
+                                        runCatching {
+                                            latestOnUvsChanged.value(completeUpdates)
+                                        }.onSuccess {
+                                            operationError = null
+                                        }.onFailure { error ->
+                                            operationError = error.message
+                                                ?: "Не удалось сохранить изменение UV."
+                                        }
+                                    }
+
+                                    return@detectDragGestures
+                                }
+
                                 MultiUvDragMode.MOVE -> Unit
                             }
 
@@ -603,8 +817,7 @@ fun NpcUvMultiCubeViewport(
 
                             val delta = if (latestPixelSnapEnabled.value) {
                                 // Округляем общее смещение, а не каждый
-                                // отдельный кадр мыши. Поэтому движение
-                                // не теряет мелкие перемещения.
+                                // отдельный кадр мыши.
                                 val totalDelta = change.position - dragStart
 
                                 val snappedTotal = Offset(
@@ -666,7 +879,7 @@ fun NpcUvMultiCubeViewport(
                                         latestOnUvsChanged.value(updates)
                                     }.onFailure { error ->
                                         operationError = error.message
-                                            ?: "Не удалось обновить UV группы."
+                                            ?: "Не удалось обновить UV-группу."
                                     }
                                 }
                             }.onFailure { error ->
@@ -890,6 +1103,82 @@ fun NpcUvMultiCubeViewport(
                             }
                         )
                     )
+                }
+            }
+
+            // Общая рамка и восемь маркеров изменения размера.
+            if (selectedFaces.isNotEmpty()) {
+                val bounds = GeckoUvMultiCubeResizeEditor.calculateBounds(
+                    cubes = visibleCubes.associate {
+                        it.index to it.value
+                    },
+                    faces = selectedFaces
+                )
+
+                if (bounds != null) {
+                    val topLeft = transform.toScreen(
+                        GeckoGeometryLoader.Vec2(
+                            bounds.left,
+                            bounds.top
+                        )
+                    )
+
+                    val bottomRight = transform.toScreen(
+                        GeckoGeometryLoader.Vec2(
+                            bounds.right,
+                            bounds.bottom
+                        )
+                    )
+
+                    drawRect(
+                        color = Color(0xFFFFD166),
+                        topLeft = topLeft,
+                        size = Size(
+                            (bottomRight.x - topLeft.x).coerceAtLeast(0f),
+                            (bottomRight.y - topLeft.y).coerceAtLeast(0f)
+                        ),
+                        style = Stroke(
+                            width = 1.5f
+                        )
+                    )
+
+                    GeckoUvMultiCubeResizeEditor.Handle.values()
+                        .forEach { handle ->
+                            val markerPosition =
+                                GeckoUvMultiCubeResizeEditor.handlePosition(
+                                    bounds = bounds,
+                                    handle = handle
+                                )
+
+                            val center = transform.toScreen(
+                                markerPosition
+                            )
+
+                            drawCircle(
+                                color = Color(0xFF171720),
+                                radius = 7f,
+                                center = center
+                            )
+
+                            drawCircle(
+                                color = if (handle == activeResizeHandle) {
+                                    Color(0xFFFFB84D)
+                                } else {
+                                    Color(0xFFFFD166)
+                                },
+                                radius = 4.5f,
+                                center = center
+                            )
+
+                            drawCircle(
+                                color = Color.White,
+                                radius = 5.5f,
+                                center = center,
+                                style = Stroke(
+                                    width = 1f
+                                )
+                            )
+                        }
                 }
             }
 
@@ -1311,7 +1600,7 @@ fun NpcUvMultiCubeViewport(
                 selectedFaces.isEmpty() ->
                     "Перетаскивай пустое место для перемещения холста. Щёлкай по UV-граням для выбора."
                 else ->
-                    "Выделение можно перемещать, выравнивать, распределять, масштабировать и поворачивать. Пустое место перемещает холст."
+                    "Перетаскивай маркеры рамки для изменения размеров. Пустое место перемещает холст."
             },
             color = when {
                 textureState.isError || operationError != null ->
@@ -1497,6 +1786,57 @@ private fun createMultiUvTransform(
         textureWidth = textureWidth,
         textureHeight = textureHeight
     )
+}
+
+/**
+ * Находит маркер изменения размера рядом с курсором.
+ *
+ * Возвращает ближайший маркер в пределах hitRadius.
+ */
+private fun findMultiUvResizeHandleAt(
+    position: Offset,
+    cubes: Map<Int, GeckoGeometryLoader.Cube>,
+    faces: Set<FaceRef>,
+    transform: MultiUvTransform,
+    hitRadius: Float
+): GeckoUvMultiCubeResizeEditor.Handle? {
+    if (
+        faces.isEmpty() ||
+        !hitRadius.isFinite() ||
+        hitRadius <= 0f
+    ) {
+        return null
+    }
+
+    val bounds = GeckoUvMultiCubeResizeEditor.calculateBounds(
+        cubes = cubes,
+        faces = faces
+    ) ?: return null
+
+    val hitRadiusSquared = hitRadius * hitRadius
+
+    return GeckoUvMultiCubeResizeEditor.Handle.values()
+        .mapNotNull { handle ->
+            val uvPosition =
+                GeckoUvMultiCubeResizeEditor.handlePosition(
+                    bounds = bounds,
+                    handle = handle
+                )
+
+            val screenPosition = transform.toScreen(uvPosition)
+
+            val dx = position.x - screenPosition.x
+            val dy = position.y - screenPosition.y
+            val distanceSquared = dx * dx + dy * dy
+
+            if (distanceSquared <= hitRadiusSquared) {
+                handle to distanceSquared
+            } else {
+                null
+            }
+        }
+        .minByOrNull { it.second }
+        ?.first
 }
 
 /**
