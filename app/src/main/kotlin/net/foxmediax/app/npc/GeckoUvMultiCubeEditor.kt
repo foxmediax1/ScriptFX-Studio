@@ -293,6 +293,7 @@ object GeckoUvMultiCubeEditor {
      * относительно общего центра группы.
      */
 
+
     fun scaleFaces(
         cubes: Map<Int, Cube>,
         faces: Set<FaceRef>,
@@ -377,6 +378,7 @@ object GeckoUvMultiCubeEditor {
             updates = updates
         )
     }
+
 
     /**
      * Поворачивает UV-грани нескольких кубов
