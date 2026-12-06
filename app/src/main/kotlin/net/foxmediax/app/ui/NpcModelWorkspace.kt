@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -316,14 +315,84 @@ fun NpcModelWorkspace(
     }
 
     /**
+     * Формирует единый ключ для UV-группы.
+     *
+     * Индексы нормализуются, чтобы порядок элементов
+     * в Set или Map не влиял на результат.
+     */
+    fun uvGroupMergeKey(
+        boneName: String,
+        cubeIndices: Collection<Int>
+    ): String {
+        val normalizedIndices = cubeIndices
+            .distinct()
+            .sorted()
+
+        return buildString {
+            append("uv-group:")
+            append(boneName)
+            append(":")
+            append(normalizedIndices.joinToString("-"))
+        }
+    }
+
+    /**
+     * Начинает отдельную сессию истории перед UV-ресайзом.
+     *
+     * Все последующие кадры изменения одних и тех же кубов
+     * будут объединены в одну операцию Undo/Redo.
+     */
+    fun beginUvResizeHistory(
+        boneName: String,
+        cubeIndices: Set<Int>
+    ) {
+        if (isSavingModel) {
+            return
+        }
+
+        val current = editableGeometry
+            ?: return
+
+        val bone = current.bones.firstOrNull {
+            it.name == boneName
+        } ?: return
+
+        val validIndices = cubeIndices
+            .filter { it in bone.cubes.indices }
+            .distinct()
+            .sorted()
+
+        if (validIndices.isEmpty()) {
+            return
+        }
+
+        history.beginMergeGroup(
+            uvGroupMergeKey(
+                boneName = boneName,
+                cubeIndices = validIndices
+            )
+        )
+    }
+
+    /**
+     * Завершает текущую сессию UV-ресайза.
+     *
+     * Следующее перетаскивание маркера станет отдельной
+     * операцией Undo/Redo даже при том же наборе кубов.
+     */
+    fun finishUvResizeHistory() {
+        history.endMergeGroup()
+    }
+
+    /**
      * Обновляет UV сразу нескольких кубов.
      *
      * Все UV-изменения сначала применяются к одной
      * промежуточной геометрии, после чего записываются
      * в историю одной общей операцией.
      *
-     * Последовательные движения одной и той же группы
-     * объединяются по mergeKey.
+     * Во время активного UV-ресайза обновления объединяются
+     * по явной сессии, а не по временному окну.
      */
     fun updateCubeUvs(
         boneName: String,
@@ -367,14 +436,10 @@ fun NpcModelWorkspace(
             return
         }
 
-        // Список индексов входит в ключ, чтобы движения
-        // разных групп не объединялись в одну операцию.
-        val mergeKey = buildString {
-            append("uv-group:")
-            append(boneName)
-            append(":")
-            append(validUpdates.keys.joinToString("-"))
-        }
+        val mergeKey = uvGroupMergeKey(
+            boneName = boneName,
+            cubeIndices = validUpdates.keys
+        )
 
         commitGeometry(
             updatedGeometry = updated,
@@ -1045,6 +1110,15 @@ fun NpcModelWorkspace(
                                     boneName,
                                     updates
                                 )
+                            },
+                            onResizeStarted = { cubeIndices ->
+                                beginUvResizeHistory(
+                                    boneName = boneName,
+                                    cubeIndices = cubeIndices
+                                )
+                            },
+                            onResizeFinished = {
+                                finishUvResizeHistory()
                             }
                         )
                     } else {
