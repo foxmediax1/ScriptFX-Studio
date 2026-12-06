@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.Canvas
@@ -156,7 +155,9 @@ fun NpcUvMultiCubeViewport(
     textureWidth: Int,
     textureHeight: Int,
     onUvsChanged: (Map<Int, GeckoGeometryLoader.CubeUv>) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onResizeStarted: (Set<Int>) -> Unit = {},
+    onResizeFinished: () -> Unit = {}
 ) {
     val visibleCubes = remember(cubes) {
         cubes
@@ -242,6 +243,8 @@ fun NpcUvMultiCubeViewport(
         rememberUpdatedState(pixelSnapEnabled)
 
     val latestOnUvsChanged = rememberUpdatedState(onUvsChanged)
+    val latestOnResizeStarted = rememberUpdatedState(onResizeStarted)
+    val latestOnResizeFinished = rememberUpdatedState(onResizeFinished)
 
     /**
      * Выполняет операцию над текущим выделением.
@@ -540,6 +543,16 @@ fun NpcUvMultiCubeViewport(
                                         draggingFaces = currentSelection
                                         dragMode = MultiUvDragMode.RESIZE
 
+                                        // Начинаем отдельную сессию истории
+                                        // для текущего жеста изменения размера.
+                                        latestOnResizeStarted.value(
+                                            resizeFaces
+                                                .map { it.cubeIndex }
+                                                .distinct()
+                                                .sorted()
+                                                .toSet()
+                                        )
+
                                         operationError = null
                                         return@detectDragGestures
                                     }
@@ -622,6 +635,12 @@ fun NpcUvMultiCubeViewport(
                                 }
                             }
 
+                            // Завершаем сессию после последнего кадра
+                            // изменения размеров UV-группы.
+                            if (dragMode == MultiUvDragMode.RESIZE) {
+                                latestOnResizeFinished.value()
+                            }
+
                             selectionRectangle = null
                             dragMode = MultiUvDragMode.NONE
                             draggingFaces = emptySet()
@@ -657,6 +676,10 @@ fun NpcUvMultiCubeViewport(
                                             ?: "Не удалось восстановить исходные UV."
                                     }
                                 }
+
+                                // Восстановление исходных UV входит
+                                // в ту же сессию истории.
+                                latestOnResizeFinished.value()
                             }
 
                             selectionRectangle = null
