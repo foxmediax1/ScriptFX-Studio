@@ -8,7 +8,8 @@ import net.foxmediax.app.npc.GeckoGeometryLoader.Geometry
  * Поддерживает:
  * - Undo / Redo;
  * - ограничение количества записей;
- * - объединение последовательных изменений одного манипулятора;
+ * - автоматическое объединение коротких последовательных изменений;
+ * - явные группы изменений для длительных операций;
  * - очистку Redo после нового изменения;
  * - защиту от восстановления при несовпадении текущего состояния.
  */
@@ -17,15 +18,24 @@ class GeckoGeometryHistory(
     private val mergeWindowNanos: Long = 500_000_000L
 ) {
 
+    private data class MergeGroup(
+        val id: Long,
+        val mergeKey: String
+    )
+
     private data class HistoryEntry(
         val before: Geometry,
         var after: Geometry,
         val mergeKey: String?,
+        val mergeGroupId: Long?,
         var updatedAtNanos: Long
     )
 
     private val undoEntries = mutableListOf<HistoryEntry>()
     private val redoEntries = mutableListOf<HistoryEntry>()
+
+    private var activeMergeGroup: MergeGroup? = null
+    private var nextMergeGroupId = 1L
 
     val canUndo: Boolean
         get() = undoEntries.isNotEmpty()
@@ -50,13 +60,60 @@ class GeckoGeometryHistory(
     }
 
     /**
+     * Начинает явную группу изменений.
+     *
+     * Все записи с таким mergeKey до вызова endMergeGroup()
+     * будут объединяться в одну операцию Undo/Redo.
+     *
+     * Каждая новая группа получает уникальный ID. Поэтому два
+     * отдельных жеста не объединятся даже при одинаковом ключе
+     * и минимальном интервале между ними.
+     */
+    fun beginMergeGroup(
+        mergeKey: String
+    ) {
+        require(mergeKey.isNotBlank()) {
+            "mergeKey не может быть пустым."
+        }
+
+        activeMergeGroup = MergeGroup(
+            id = nextMergeGroupId++,
+            mergeKey = mergeKey
+        )
+    }
+
+    /**
+     * Завершает текущую явную группу изменений.
+     *
+     * Если передан mergeKey, группа будет закрыта только
+     * при совпадении ключа.
+     */
+    fun endMergeGroup(
+        mergeKey: String? = null
+    ) {
+        val activeGroup = activeMergeGroup
+            ?: return
+
+        if (
+            mergeKey == null ||
+            activeGroup.mergeKey == mergeKey
+        ) {
+            activeMergeGroup = null
+        }
+    }
+
+    /**
      * Записывает изменение геометрии.
      *
-     * Если mergeKey совпадает с последней записью и изменения
-     * произошли в пределах mergeWindowNanos, они объединяются.
+     * Возможны два режима объединения:
      *
-     * Это позволяет не создавать отдельную запись Undo
-     * для каждого кадра перетаскивания манипулятора.
+     * 1. Автоматический:
+     *    одинаковый mergeKey и интервал не больше
+     *    mergeWindowNanos.
+     *
+     * 2. Явная группа:
+     *    записи объединяются до endMergeGroup()
+     *    независимо от продолжительности операции.
      */
     fun record(
         before: Geometry,
@@ -71,24 +128,53 @@ class GeckoGeometryHistory(
         // Новое действие отменяет возможность Redo.
         redoEntries.clear()
 
-        val lastEntry = undoEntries.lastOrNull()
+        // Изменение с другим ключом означает, что предыдущая
+        // явная группа больше не должна принимать новые записи.
+        var currentGroup = activeMergeGroup
 
         if (
-            mergeKey != null &&
-            lastEntry != null &&
-            lastEntry.mergeKey == mergeKey &&
-            lastEntry.after == before &&
-            isWithinMergeWindow(
-                previousTime = lastEntry.updatedAtNanos,
-                currentTime = nowNanos
-            )
+            currentGroup != null &&
+            currentGroup.mergeKey != mergeKey
         ) {
-            lastEntry.after = after
-            lastEntry.updatedAtNanos = nowNanos
+            activeMergeGroup = null
+            currentGroup = null
+        }
 
-            // Если пользователь вернул объект в исходное положение,
-            // объединённая операция больше не нужна.
-            if (lastEntry.before == lastEntry.after) {
+        val mergeGroupId = currentGroup?.id
+        val lastEntry = undoEntries.lastOrNull()
+
+        val canMergeIntoExplicitGroup =
+            mergeGroupId != null &&
+                    lastEntry != null &&
+                    lastEntry.mergeGroupId == mergeGroupId &&
+                    lastEntry.mergeKey == mergeKey &&
+                    lastEntry.after == before
+
+        val canMergeAutomatically =
+            mergeGroupId == null &&
+                    mergeKey != null &&
+                    lastEntry != null &&
+                    lastEntry.mergeGroupId == null &&
+                    lastEntry.mergeKey == mergeKey &&
+                    lastEntry.after == before &&
+                    isWithinMergeWindow(
+                        previousTime = lastEntry.updatedAtNanos,
+                        currentTime = nowNanos
+                    )
+
+        if (
+            canMergeIntoExplicitGroup ||
+            canMergeAutomatically
+        ) {
+            val entry = lastEntry
+                ?: return
+
+            entry.after = after
+            entry.updatedAtNanos = nowNanos
+
+            // Если пользователь вернул объект в исходное
+            // положение, объединённая операция больше не нужна.
+            if (entry.before == entry.after) {
                 undoEntries.removeAt(undoEntries.lastIndex)
             }
 
@@ -100,6 +186,7 @@ class GeckoGeometryHistory(
                 before = before,
                 after = after,
                 mergeKey = mergeKey,
+                mergeGroupId = mergeGroupId,
                 updatedAtNanos = nowNanos
             )
         )
@@ -114,7 +201,12 @@ class GeckoGeometryHistory(
      * если отменять нечего либо состояние не совпадает
      * с ожидаемым.
      */
-    fun undo(current: Geometry): Geometry? {
+    fun undo(
+        current: Geometry
+    ): Geometry? {
+        // Undo не должен продолжать активную группу.
+        endMergeGroup()
+
         val entry = undoEntries.lastOrNull()
             ?: return null
 
@@ -136,7 +228,12 @@ class GeckoGeometryHistory(
      * если повторять нечего либо состояние не совпадает
      * с ожидаемым.
      */
-    fun redo(current: Geometry): Geometry? {
+    fun redo(
+        current: Geometry
+    ): Geometry? {
+        // Redo также закрывает незавершённую группу.
+        endMergeGroup()
+
         val entry = redoEntries.lastOrNull()
             ?: return null
 
@@ -159,6 +256,7 @@ class GeckoGeometryHistory(
     fun clear() {
         undoEntries.clear()
         redoEntries.clear()
+        activeMergeGroup = null
     }
 
     private fun isWithinMergeWindow(
