@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.foxmediax.app.npc.GeckoGeometryLoader
 import net.foxmediax.app.npc.GeckoUvMapper
@@ -38,6 +39,7 @@ import net.foxmediax.app.npc.GeckoUvSelection
 import net.foxmediax.app.npc.GeckoUvMultiCubeEditor
 import net.foxmediax.app.npc.GeckoUvMultiCubeResizeEditor
 import net.foxmediax.app.npc.GeckoUvGroupEditor
+import net.foxmediax.app.npc.GeckoUvOverlapDetector
 import net.foxmediax.app.npc.GeckoUvSelection.FaceRef
 import org.jetbrains.skia.Image
 import java.io.File
@@ -142,6 +144,8 @@ private enum class MultiUvDragMode {
  * - групповое распределение;
  * - масштабирование относительно общего центра;
  * - поворот относительно общего центра;
+ * - поиск пересечений UV;
+ * - подсветку областей пересечения;
  * - Box UV и per-face UV;
  * - отрицательные размеры UV;
  * - UV-повороты.
@@ -245,6 +249,131 @@ fun NpcUvMultiCubeViewport(
     val latestOnUvsChanged = rememberUpdatedState(onUvsChanged)
     val latestOnResizeStarted = rememberUpdatedState(onResizeStarted)
     val latestOnResizeFinished = rememberUpdatedState(onResizeFinished)
+
+    // ------------------------------------------------------------
+    // Анализ UV-пересечений.
+    // ------------------------------------------------------------
+
+    var overlapAnalysis by remember(
+        textureFile?.absolutePath,
+        cubeIndices
+    ) {
+        mutableStateOf<GeckoUvOverlapDetector.AnalysisResult?>(null)
+    }
+
+    var overlapAnalyzedCubes by remember(
+        textureFile?.absolutePath,
+        cubeIndices
+    ) {
+        mutableStateOf<List<IndexedValue<GeckoGeometryLoader.Cube>>?>(null)
+    }
+
+    var overlapAnalyzing by remember {
+        mutableStateOf(false)
+    }
+
+    var overlapError by remember {
+        mutableStateOf<String?>(null)
+    }
+
+    var showOverlapOverlay by remember {
+        mutableStateOf(true)
+    }
+
+    val overlapScope = rememberCoroutineScope()
+
+    /*
+     * Анализ считается актуальным только тогда, когда список
+     * кубов полностью совпадает со снимком на момент проверки.
+     *
+     * Поэтому после перемещения или изменения UV старые
+     * результаты не будут отображаться поверх новой геометрии.
+     */
+    val currentOverlapAnalysis = overlapAnalysis
+
+    val overlapAnalysisIsCurrent =
+        currentOverlapAnalysis != null &&
+                overlapAnalyzedCubes == visibleCubes
+
+    fun analyzeUvOverlaps() {
+        if (
+            overlapAnalyzing ||
+            visibleCubes.isEmpty()
+        ) {
+            return
+        }
+
+        val snapshot = latestCubes.value.toList()
+
+        overlapAnalyzing = true
+        overlapError = null
+        overlapAnalyzedCubes = null
+
+        overlapScope.launch {
+            try {
+                val result = withContext(Dispatchers.Default) {
+                    GeckoUvOverlapDetector.analyze(
+                        cubes = snapshot.associate {
+                            it.index to it.value
+                        }
+                    )
+                }
+
+                /*
+                 * Пока анализ выполнялся, пользователь мог изменить UV.
+                 * В таком случае результат не применяется.
+                 */
+                if (latestCubes.value == snapshot) {
+                    overlapAnalysis = result
+                    overlapAnalyzedCubes = snapshot
+                    showOverlapOverlay = true
+                } else {
+                    overlapError =
+                        "UV изменились во время проверки. Запусти анализ повторно."
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                overlapError = error.message
+                    ?: "Не удалось выполнить анализ UV."
+            } finally {
+                overlapAnalyzing = false
+            }
+        }
+    }
+
+    val overlapStatus = when {
+        overlapAnalyzing -> {
+            "Проверка UV..."
+        }
+
+        overlapError != null -> {
+            overlapError ?: "Ошибка анализа UV."
+        }
+
+        currentOverlapAnalysis == null -> {
+            "UV ещё не проверены"
+        }
+
+        !overlapAnalysisIsCurrent -> {
+            "UV изменились — требуется повторная проверка"
+        }
+
+        currentOverlapAnalysis.overlaps.isEmpty() -> {
+            "Пересечений не обнаружено"
+        }
+
+        else -> {
+            buildString {
+                append("Найдено пересечений: ")
+                append(currentOverlapAnalysis.overlaps.size)
+
+                if (currentOverlapAnalysis.truncated) {
+                    append(" · результат ограничен")
+                }
+            }
+        }
+    }
 
     /**
      * Выполняет операцию над текущим выделением.
@@ -1129,6 +1258,24 @@ fun NpcUvMultiCubeViewport(
                 }
             }
 
+            // Подсветка пересечений UV-граней.
+            if (
+                showOverlapOverlay &&
+                overlapAnalysisIsCurrent
+            ) {
+                val analysis: GeckoUvOverlapDetector.AnalysisResult? =
+                    currentOverlapAnalysis
+
+                if (analysis != null) {
+                    drawUvOverlapHighlights(
+                        overlaps = analysis.overlaps,
+                        transformToScreen = { uvPoint ->
+                            transform.toScreen(uvPoint)
+                        }
+                    )
+                }
+            }
+
             // Общая рамка и восемь маркеров изменения размера.
             if (selectedFaces.isNotEmpty()) {
                 val bounds = GeckoUvMultiCubeResizeEditor.calculateBounds(
@@ -1232,6 +1379,74 @@ fun NpcUvMultiCubeViewport(
                     style = Stroke(
                         width = 1.5f
                     )
+                )
+            }
+        }
+
+        // Управление анализом пересечений UV.
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Text(
+                text = overlapStatus,
+                color = when {
+                    overlapError != null -> StudioColors.Error
+
+                    overlapAnalysisIsCurrent &&
+                            currentOverlapAnalysis
+                                ?.overlaps
+                                ?.isNotEmpty() == true -> {
+                        StudioColors.Warning
+                    }
+
+                    else -> StudioColors.TextMuted
+                },
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.weight(1f)
+            )
+
+            TextButton(
+                onClick = {
+                    analyzeUvOverlaps()
+                },
+                enabled = !overlapAnalyzing && visibleCubes.isNotEmpty(),
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    if (overlapAnalyzing) {
+                        "Проверка..."
+                    } else {
+                        "Проверить"
+                    },
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            TextButton(
+                onClick = {
+                    showOverlapOverlay = !showOverlapOverlay
+                },
+                enabled = overlapAnalysisIsCurrent &&
+                        currentOverlapAnalysis
+                            ?.overlaps
+                            ?.isNotEmpty() == true,
+                contentPadding = PaddingValues(
+                    horizontal = 5.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text(
+                    if (showOverlapOverlay) {
+                        "Скрыть"
+                    } else {
+                        "Показать"
+                    },
+                    style = MaterialTheme.typography.labelSmall
                 )
             }
         }
