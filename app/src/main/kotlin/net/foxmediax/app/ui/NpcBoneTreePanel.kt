@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -41,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.foxmediax.app.npc.GeckoBoneTreeBuilder
 import net.foxmediax.app.npc.GeckoGeometryLoader
+import net.foxmediax.app.npc.GeckoGeometryEmptyBranchEditor
 
 private enum class BoneDialogMode {
     ADD_ROOT,
@@ -85,10 +85,6 @@ fun NpcBoneTreePanel(
 
     val bonesByName = bones.associateBy {
         it.name
-    }
-
-    val childrenByParent = bones.groupBy {
-        it.parent
     }
 
     val selectedBone = bonesByName[selectedBoneName]
@@ -143,8 +139,10 @@ fun NpcBoneTreePanel(
 
     val canRemove = enabled &&
             selectedBone != null &&
-            selectedBone.cubes.isEmpty() &&
-            childrenByParent[selectedBone.name].isNullOrEmpty()
+            GeckoGeometryEmptyBranchEditor.canRemoveEmptyBranch(
+                bones = bones,
+                rootBoneName = selectedBone.name
+            )
 
     val panelShape = RoundedCornerShape(8.dp)
 
@@ -313,7 +311,7 @@ fun NpcBoneTreePanel(
             )
         ) {
             Text(
-                text = "Удалить пустую кость",
+                text = "Удалить пустую ветку",
                 style = MaterialTheme.typography.labelMedium
             )
         }
@@ -639,31 +637,47 @@ fun NpcBoneTreePanel(
     /*
      * Удаление доступно только для пустой конечной кости.
      */
+    /*
+ * Удаление пустой ветки вместе со всеми потомками.
+ */
     if (dialogMode == BoneDialogMode.REMOVE) {
         val target = bonesByName[dialogTargetName]
 
         if (target != null) {
+            val branchNames = GeckoGeometryEmptyBranchEditor.branchBoneNames(
+                bones = bones,
+                rootBoneName = target.name
+            )
+
+            val branchCount = if (branchNames.size == 1) {
+                "1 кость"
+            } else {
+                "${branchNames.size} костей"
+            }
+
             AlertDialog(
                 onDismissRequest = ::closeDialog,
                 title = {
-                    Text("Удалить кость?")
+                    Text("Удалить ветку?")
                 },
                 text = {
                     Text(
-                        "Кость '${target.name}' будет удалена. " +
-                                "У неё нет кубов и дочерних костей."
+                        "Будет удалена ветка «${target.name}» " +
+                                "($branchCount), включая всех потомков.\n\n" +
+                                "У костей этой ветки нет кубов. " +
+                                "Остальные ветки и их содержимое останутся без изменений."
                     )
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = enabled,
+                        enabled = enabled && canRemove,
                         onClick = {
                             onRemoveBone(target.name)
                             closeDialog()
                         }
                     ) {
                         Text(
-                            text = "Удалить",
+                            text = "Удалить ветку",
                             color = StudioColors.Error
                         )
                     }

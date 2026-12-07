@@ -30,6 +30,7 @@ import net.foxmediax.app.npc.GeckoGeometryBoneStructureEditor
 import net.foxmediax.app.npc.GeckoGeometryCubeStructureEditor
 import net.foxmediax.app.npc.GeckoGeometryBoneStructureExporter
 import net.foxmediax.app.npc.GeckoGeometryEditor
+import net.foxmediax.app.npc.GeckoGeometryEmptyBranchEditor
 import net.foxmediax.app.npc.GeckoGeometryGroupEditor
 import net.foxmediax.app.npc.GeckoGeometryHistory
 import net.foxmediax.app.npc.GeckoGeometryLoader
@@ -389,10 +390,15 @@ fun NpcModelWorkspace(
     }
 
     /**
-     * Удаляет только пустую конечную кость.
-     * После удаления выделяет родителя или другую доступную кость.
+     * Удаляет пустую ветку костей вместе со всеми потомками.
+     *
+     * Удаление выполняется одной операцией истории.
+     * После удаления выделяется родительская кость,
+     * либо первая доступная кость за пределами удалённой ветки.
      */
-    fun removeModelBone(boneName: String) {
+    fun removeModelBone(
+        boneName: String
+    ) {
         if (isSavingModel) return
 
         val current = editableGeometry ?: return
@@ -401,22 +407,32 @@ fun NpcModelWorkspace(
             it.name == boneName
         } ?: return
 
-        val nextSelection = target.parent
-            ?: current.bones.firstOrNull {
-                it.name != boneName
-            }?.name
-
         try {
-            val updated = GeckoGeometryBoneStructureEditor.removeBone(
+            val branchNames = GeckoGeometryEmptyBranchEditor
+                .branchBoneNames(
+                    bones = current.bones,
+                    rootBoneName = boneName
+                )
+                .toSet()
+
+            val updated = GeckoGeometryEmptyBranchEditor.removeEmptyBranch(
                 geometry = current,
-                boneName = boneName
+                rootBoneName = boneName
             )
+
+            val nextSelection = target.parent
+                ?.takeIf { it !in branchNames }
+                ?: current.bones.firstOrNull {
+                    it.name !in branchNames
+                }?.name
 
             commitGeometry(updated)
             selectBone(nextSelection)
+
         } catch (error: Exception) {
             saveMessage = error.message
-                ?: "Не удалось удалить кость."
+                ?: "Не удалось удалить ветку костей."
+
             saveError = true
         }
     }
