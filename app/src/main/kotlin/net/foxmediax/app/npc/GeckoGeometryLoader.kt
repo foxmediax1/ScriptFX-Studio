@@ -103,7 +103,17 @@ object GeckoGeometryLoader {
         val cubes: List<Cube> = emptyList(),
         val reset: Boolean = false,
         val mirror: Boolean = false,
-        val inflate: Float = 0f
+        val inflate: Float = 0f,
+
+        /**
+         * Исходное имя кости в JSON.
+         *
+         * null означает, что кость создана редактором.
+         * После переименования сохраняет старое имя до экспорта.
+         *
+         * В JSON это поле не записывается.
+         */
+        val sourceName: String? = null
     )
 
     data class Geometry(
@@ -299,6 +309,7 @@ object GeckoGeometryLoader {
         element: JsonElement,
         geometryIdentifier: String,
         index: Int
+
     ): Bone {
         val obj = element.asObject("bone[$index]")
 
@@ -365,7 +376,8 @@ object GeckoGeometryLoader {
             cubes = cubes,
             reset = reset,
             mirror = mirror,
-            inflate = inflate
+            inflate = inflate,
+            sourceName = name
         )
     }
 
