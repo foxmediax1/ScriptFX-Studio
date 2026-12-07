@@ -58,6 +58,8 @@ class GeckoGeometryHistoryMergeGroupTest {
         assertEquals(1, history.undoCount)
         assertTrue(history.canUndo)
         assertFalse(history.canRedo)
+        assertFalse(history.hasActiveMergeGroup)
+        assertNull(history.activeMergeKey)
 
         val restored = history.undo(finalUpdate)
 
@@ -70,6 +72,58 @@ class GeckoGeometryHistoryMergeGroupTest {
         assertEquals(finalUpdate, redone)
         assertTrue(history.canUndo)
         assertFalse(history.canRedo)
+    }
+
+    @Test
+    fun `explicit group overrides different per record merge keys`() {
+        val history = GeckoGeometryHistory()
+
+        val original = createGeometry()
+        val firstUpdate = createGeometry(originX = 2f)
+        val secondUpdate = createGeometry(originX = 4f)
+        val finalUpdate = createGeometry(originX = 7f)
+
+        history.beginMergeGroup(UV_GROUP_KEY)
+
+        history.record(
+            before = original,
+            after = firstUpdate,
+            mergeKey = "uv:body:0",
+            nowNanos = 1_000_000_000L
+        )
+
+        history.record(
+            before = firstUpdate,
+            after = secondUpdate,
+            mergeKey = "uv:body:1",
+            nowNanos = 5_000_000_000L
+        )
+
+        history.record(
+            before = secondUpdate,
+            after = finalUpdate,
+            mergeKey = null,
+            nowNanos = 12_000_000_000L
+        )
+
+        assertTrue(history.hasActiveMergeGroup)
+        assertEquals(UV_GROUP_KEY, history.activeMergeKey)
+        assertEquals(1, history.undoCount)
+
+        history.endMergeGroup()
+
+        assertFalse(history.hasActiveMergeGroup)
+        assertEquals(1, history.undoCount)
+
+        val restored = history.undo(finalUpdate)
+
+        assertEquals(original, restored)
+        assertFalse(history.canUndo)
+        assertTrue(history.canRedo)
+
+        val redone = history.redo(original)
+
+        assertEquals(finalUpdate, redone)
     }
 
     @Test
@@ -149,7 +203,7 @@ class GeckoGeometryHistoryMergeGroupTest {
         history.record(
             before = modified,
             after = original,
-            mergeKey = UV_GROUP_KEY,
+            mergeKey = "different-key",
             nowNanos = 5_000_000_000L
         )
 
@@ -165,7 +219,7 @@ class GeckoGeometryHistoryMergeGroupTest {
     }
 
     @Test
-    fun `different merge key does not join active group`() {
+    fun `different explicit groups create separate entries`() {
         val history = GeckoGeometryHistory()
 
         val original = createGeometry()
@@ -181,7 +235,10 @@ class GeckoGeometryHistoryMergeGroupTest {
             nowNanos = 1_000_000_000L
         )
 
-        // Другой ключ закрывает предыдущую группу.
+        history.endMergeGroup(UV_GROUP_KEY)
+
+        history.beginMergeGroup(SECOND_UV_GROUP_KEY)
+
         history.record(
             before = firstUpdate,
             after = secondUpdate,
@@ -189,7 +246,7 @@ class GeckoGeometryHistoryMergeGroupTest {
             nowNanos = 1_100_000_000L
         )
 
-        history.endMergeGroup()
+        history.endMergeGroup(SECOND_UV_GROUP_KEY)
 
         assertEquals(2, history.undoCount)
 
@@ -230,7 +287,7 @@ class GeckoGeometryHistoryMergeGroupTest {
 
         history.endMergeGroup(UV_GROUP_KEY)
 
-        // Записи не должны объединиться: у них разные группы.
+        // Автоматическая запись и явная группа разделены.
         assertEquals(2, history.undoCount)
 
         val firstUndo = history.undo(secondUpdate)
@@ -260,15 +317,14 @@ class GeckoGeometryHistoryMergeGroupTest {
             nowNanos = 1_000_000_000L
         )
 
-        // Undo должен закрыть активную группу.
         val restored = history.undo(firstUpdate)
 
         assertEquals(original, restored)
+        assertFalse(history.hasActiveMergeGroup)
         assertFalse(history.canUndo)
         assertTrue(history.canRedo)
 
-        // Новая операция с тем же ключом не должна попасть
-        // в старую группу.
+        // Новая операция не должна попасть в старую группу.
         history.record(
             before = original,
             after = secondUpdate,
@@ -276,7 +332,6 @@ class GeckoGeometryHistoryMergeGroupTest {
             nowNanos = 2_000_000_000L
         )
 
-        // Интервал больше автоматического mergeWindowNanos.
         history.record(
             before = secondUpdate,
             after = thirdUpdate,
@@ -285,8 +340,6 @@ class GeckoGeometryHistoryMergeGroupTest {
         )
 
         assertEquals(2, history.undoCount)
-
-        // Новая операция должна очистить прежний Redo.
         assertFalse(history.canRedo)
 
         val firstUndo = history.undo(thirdUpdate)
@@ -326,8 +379,9 @@ class GeckoGeometryHistoryMergeGroupTest {
         val redone = history.redo(original)
 
         assertEquals(firstUpdate, redone)
+        assertFalse(history.hasActiveMergeGroup)
 
-        // Redo завершил активную группу.
+        // Новые записи после Redo не продолжают прежнюю группу.
         history.record(
             before = firstUpdate,
             after = secondUpdate,
@@ -368,8 +422,10 @@ class GeckoGeometryHistoryMergeGroupTest {
         assertEquals(0, history.redoCount)
         assertFalse(history.canUndo)
         assertFalse(history.canRedo)
+        assertFalse(history.hasActiveMergeGroup)
+        assertNull(history.activeMergeKey)
 
-        // После clear новое изменение не должно продолжать старую группу.
+        // После clear новое изменение не продолжает старую группу.
         history.record(
             before = original,
             after = secondUpdate,
@@ -413,12 +469,11 @@ class GeckoGeometryHistoryMergeGroupTest {
         assertEquals(0, history.redoCount)
         assertFalse(history.canUndo)
         assertFalse(history.canRedo)
+        assertFalse(history.hasActiveMergeGroup)
     }
 
     private fun createGeometry(
-        originX: Float = 0f,
-        uvU: Float = 0f,
-        uvV: Float = 0f
+        originX: Float = 0f
     ): Geometry {
         return Geometry(
             description = GeometryDescription(
@@ -442,10 +497,7 @@ class GeckoGeometryHistoryMergeGroupTest {
                                 2f
                             ),
                             uv = CubeUv(
-                                boxUv = Vec2(
-                                    uvU,
-                                    uvV
-                                )
+                                boxUv = Vec2(0f, 0f)
                             )
                         )
                     )
