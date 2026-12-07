@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.foxmediax.app.npc.GeckoGeometryCubeStructureEditor
+import net.foxmediax.app.npc.GeckoGeometryBoneStructureExporter
 import net.foxmediax.app.npc.GeckoGeometryCubeStructureExporter
 import net.foxmediax.app.npc.GeckoGeometryEditor
 import net.foxmediax.app.npc.GeckoGeometryGroupEditor
@@ -848,7 +849,7 @@ fun NpcModelWorkspace(
         coroutineScope.launch {
             try {
                 val saveResult = withContext(Dispatchers.IO) {
-                    val savedFile = GeckoGeometryCubeStructureExporter.save(
+                    val savedFile = GeckoGeometryBoneStructureExporter.save(
                         sourceFile = sourceFile,
                         originalGeometry = original,
                         updatedGeometry = updated
