@@ -86,6 +86,7 @@ class ProjectAutoExportWatcher(
 
     private fun watchLoop() {
         val directories = mutableMapOf<WatchKey, Path>()
+        val watchedDirectories = mutableSetOf<Path>()
 
         try {
             if (
@@ -109,7 +110,8 @@ class ProjectAutoExportWatcher(
             registerTree(
                 start = root,
                 service = service,
-                directories = directories
+                directories = directories,
+                watchedDirectories = watchedDirectories
             )
 
             report(
@@ -121,7 +123,6 @@ class ProjectAutoExportWatcher(
             var exportDeadline = 0L
 
             while (!closed.get()) {
-
                 pollSyncResults()
 
                 val key = service.poll(
@@ -130,56 +131,89 @@ class ProjectAutoExportWatcher(
                 )
 
                 if (key != null) {
-
                     val directory = directories[key]
 
                     if (directory != null) {
-
                         for (event in key.pollEvents()) {
+                            val kind = event.kind()
 
-                            if (event.kind() == OVERFLOW) {
+                            if (kind == OVERFLOW) {
                                 hasPendingChanges = true
                                 exportDeadline =
-                                    System.currentTimeMillis() +
-                                            DEBOUNCE_MS
+                                    System.currentTimeMillis() + DEBOUNCE_MS
                                 continue
                             }
 
                             val relativePath =
-                                event.context() as? Path
-                                    ?: continue
+                                event.context() as? Path ?: continue
 
                             val changedPath = directory
                                 .resolve(relativePath)
                                 .normalize()
+                                .toAbsolutePath()
 
-                            if (
-                                event.kind() == ENTRY_CREATE &&
-                                !Files.isSymbolicLink(changedPath) &&
-                                Files.isDirectory(
-                                    changedPath,
-                                    LinkOption.NOFOLLOW_LINKS
-                                )
-                            ) {
+                            val isCreatedDirectory =
+                                kind == ENTRY_CREATE &&
+                                        !Files.isSymbolicLink(changedPath) &&
+                                        Files.isDirectory(
+                                            changedPath,
+                                            LinkOption.NOFOLLOW_LINKS
+                                        )
+
+                            val isDeletedDirectory =
+                                kind == ENTRY_DELETE &&
+                                        watchedDirectories.contains(changedPath)
+
+                            if (isCreatedDirectory) {
                                 registerTree(
                                     start = changedPath,
                                     service = service,
-                                    directories = directories
+                                    directories = directories,
+                                    watchedDirectories = watchedDirectories
                                 )
                             }
 
-                            if (isRuntimeFile(changedPath)) {
-                                hasPendingChanges = true
+                            val isDirectoryEvent =
+                                isCreatedDirectory || isDeletedDirectory
 
+                            val runtimeChange =
+                                isRuntimeFile(changedPath) ||
+                                        (
+                                                isDirectoryEvent &&
+                                                        isRuntimeDirectory(changedPath)
+                                                )
+
+                            if (runtimeChange) {
+                                hasPendingChanges = true
                                 exportDeadline =
-                                    System.currentTimeMillis() +
-                                            DEBOUNCE_MS
+                                    System.currentTimeMillis() + DEBOUNCE_MS
+                            }
+
+                            if (isDeletedDirectory) {
+                                unregisterTree(
+                                    deletedRoot = changedPath,
+                                    directories = directories,
+                                    watchedDirectories = watchedDirectories
+                                )
                             }
                         }
                     }
 
                     if (!key.reset()) {
-                        directories.remove(key)
+                        val removedDirectory = directories.remove(key)
+
+                        // Не удаляем путь из watchedDirectories, если сам каталог
+                        // уже удалён: родитель ещё должен сообщить ENTRY_DELETE.
+                        if (
+                            removedDirectory != null &&
+                            Files.exists(
+                                removedDirectory,
+                                LinkOption.NOFOLLOW_LINKS
+                            ) &&
+                            !Files.isSymbolicLink(removedDirectory)
+                        ) {
+                            watchedDirectories.remove(removedDirectory)
+                        }
                     }
                 }
 
@@ -217,14 +251,14 @@ class ProjectAutoExportWatcher(
     private fun registerTree(
         start: Path,
         service: WatchService,
-        directories: MutableMap<WatchKey, Path>
+        directories: MutableMap<WatchKey, Path>,
+        watchedDirectories: MutableSet<Path>
     ) {
         if (!Files.exists(start, LinkOption.NOFOLLOW_LINKS)) {
             return
         }
 
         Files.walk(start).use { stream ->
-
             stream
                 .filter { directory ->
                     !Files.isSymbolicLink(directory) &&
@@ -234,24 +268,60 @@ class ProjectAutoExportWatcher(
                             )
                 }
                 .forEach { directory ->
+                    val normalized = directory
+                        .toAbsolutePath()
+                        .normalize()
 
-                    try {
-                        val key = directory.register(
-                            service,
-                            ENTRY_CREATE,
-                            ENTRY_MODIFY,
-                            ENTRY_DELETE
-                        )
+                    if (watchedDirectories.add(normalized)) {
+                        try {
+                            val key = normalized.register(
+                                service,
+                                ENTRY_CREATE,
+                                ENTRY_MODIFY,
+                                ENTRY_DELETE
+                            )
 
-                        directories[key] = directory
+                            directories[key] = normalized
 
-                    } catch (error: Exception) {
-                        report(
-                            "Не удалось отслеживать папку " +
-                                    "$directory: ${error.message}"
-                        )
+                        } catch (error: Exception) {
+                            watchedDirectories.remove(normalized)
+
+                            report(
+                                "Не удалось отслеживать папку " +
+                                        "$normalized: ${error.message}"
+                            )
+                        }
                     }
                 }
+        }
+    }
+
+    private fun unregisterTree(
+        deletedRoot: Path,
+        directories: MutableMap<WatchKey, Path>,
+        watchedDirectories: MutableSet<Path>
+    ) {
+        val normalizedRoot = deletedRoot
+            .toAbsolutePath()
+            .normalize()
+
+        for ((key, directory) in directories.toMap()) {
+            if (
+                directory == normalizedRoot ||
+                directory.startsWith(normalizedRoot)
+            ) {
+                key.cancel()
+                directories.remove(key)
+            }
+        }
+
+        watchedDirectories.toList().forEach { directory ->
+            if (
+                directory == normalizedRoot ||
+                directory.startsWith(normalizedRoot)
+            ) {
+                watchedDirectories.remove(directory)
+            }
         }
     }
 
@@ -259,90 +329,19 @@ class ProjectAutoExportWatcher(
      * Проверяет, является ли путь runtime-файлом,
      * который поддерживается сетевым протоколом ScriptFX.
      */
-    private fun isRuntimeFile(path: Path): Boolean {
+    private fun isRuntimeFile(path: Path): Boolean =
+        isRuntimeProjectPath(
+            projectRoot = root,
+            candidate = path,
+            isDirectory = false
+        )
 
-        val relative = runCatching {
-            root.relativize(path.normalize())
-        }.getOrNull() ?: return false
-
-        if (
-            relative.isAbsolute ||
-            relative.nameCount < 2
-        ) {
-            return false
-        }
-
-        val segments = relative.map {
-            it.toString()
-        }
-
-        if (
-            segments.any {
-                it.isBlank() ||
-                        it == "." ||
-                        it == ".." ||
-                        it.startsWith(".")
-            }
-        ) {
-            return false
-        }
-
-        val folder = segments.first().lowercase()
-        val fileName = segments.last().lowercase()
-
-        return when (folder) {
-
-            "scenarios",
-            "scripts" ->
-                fileName.endsWith(".sfxs")
-
-            "npc" ->
-                listOf(
-                    ".fxnpc",
-                    ".geo.json",
-                    ".animation.json",
-                    ".bbmodel",
-                    ".png",
-                    ".json",
-                    ".mcmeta"
-                ).any(fileName::endsWith)
-
-            "quests" ->
-                fileName.endsWith(".fxquest")
-
-            "triggers",
-            "hud" ->
-                fileName.endsWith(".json")
-
-            "graphs" ->
-                fileName.endsWith(".fxgraph")
-
-            "particles" ->
-                listOf(
-                    ".particle.json",
-                    ".json",
-                    ".png",
-                    ".efkefc",
-                    ".mcmeta"
-                ).any(fileName::endsWith)
-
-            "audio" ->
-                fileName.endsWith(".ogg")
-
-            "video" ->
-                fileName.endsWith(".mp4")
-
-            "avatars" ->
-                listOf(
-                    ".png",
-                    ".jpg",
-                    ".jpeg",
-                    ".webp"
-                ).any(fileName::endsWith)
-
-            else -> false
-        }
-    }
+    private fun isRuntimeDirectory(path: Path): Boolean =
+        isRuntimeProjectPath(
+            projectRoot = root,
+            candidate = path,
+            isDirectory = true
+        )
 
     private fun exportProject() {
 
@@ -793,4 +792,112 @@ class ProjectAutoExportWatcher(
         val PROJECT_ID_PATTERN =
             Regex("[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
     }
+}
+
+private val RUNTIME_PROJECT_FOLDERS = setOf(
+    "scenarios",
+    "scripts",
+    "npc",
+    "quests",
+    "triggers",
+    "hud",
+    "graphs",
+    "particles",
+    "audio",
+    "video",
+    "avatars"
+)
+
+private val RUNTIME_PROJECT_FILE_EXTENSIONS = mapOf(
+    "scenarios" to setOf(".sfxs"),
+    "scripts" to setOf(".sfxs"),
+    "npc" to setOf(
+        ".fxnpc",
+        ".geo.json",
+        ".animation.json",
+        ".bbmodel",
+        ".png",
+        ".json",
+        ".mcmeta"
+    ),
+    "quests" to setOf(".fxquest"),
+    "triggers" to setOf(".json"),
+    "hud" to setOf(".json"),
+    "graphs" to setOf(".fxgraph"),
+    "particles" to setOf(
+        ".particle.json",
+        ".json",
+        ".png",
+        ".efkefc",
+        ".mcmeta"
+    ),
+    "audio" to setOf(".ogg"),
+    "video" to setOf(".mp4"),
+    "avatars" to setOf(
+        ".png",
+        ".jpg",
+        ".jpeg",
+        ".webp"
+    )
+)
+
+internal fun isRuntimeProjectPath(
+    projectRoot: Path,
+    candidate: Path,
+    isDirectory: Boolean
+): Boolean {
+    val normalizedRoot = projectRoot
+        .toAbsolutePath()
+        .normalize()
+
+    val normalizedCandidate = candidate
+        .toAbsolutePath()
+        .normalize()
+
+    if (
+        normalizedCandidate == normalizedRoot ||
+        !normalizedCandidate.startsWith(normalizedRoot)
+    ) {
+        return false
+    }
+
+    val relative = normalizedRoot.relativize(normalizedCandidate)
+
+    if (relative.isAbsolute || relative.nameCount < 1) {
+        return false
+    }
+
+    val segments = relative.map { it.toString() }
+
+    if (
+        segments.any {
+            it.isBlank() ||
+                    it == "." ||
+                    it == ".." ||
+                    it.startsWith(".")
+        }
+    ) {
+        return false
+    }
+
+    val folder = segments.first().lowercase()
+
+    if (folder !in RUNTIME_PROJECT_FOLDERS) {
+        return false
+    }
+
+    if (isDirectory) {
+        return true
+    }
+
+    if (segments.size < 2) {
+        return false
+    }
+
+    val fileName = segments.last().lowercase()
+
+    val allowedExtensions =
+        RUNTIME_PROJECT_FILE_EXTENSIONS[folder] ?: return false
+
+    return allowedExtensions.any(fileName::endsWith)
 }
