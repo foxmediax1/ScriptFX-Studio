@@ -48,16 +48,43 @@ class NpcBonePivotViewportProjectionTest {
 
         val pivot = result.single()
 
-        assertNear(69f, pivot.x)
-        assertNear(71.5f, pivot.y)
+        /*
+         * Границы куба:
+         * X: 0..4
+         * Y: 0..2
+         * Z: 0..2
+         *
+         * Центр: (2, 1, 1)
+         * Extent: 4
+         * Scale: 100 * 0.62 / 4 = 15.5
+         * Camera distance: 4 * 4.5 = 18
+         *
+         * Pivot (0, 0, 0) после центрирования:
+         * (-2, -1, -1)
+         *
+         * Perspective: 18 / (18 - (-1)) = 18 / 19
+         */
+        val perspective = 18f / 19f
+
+        val expectedX = 100f - 31f * perspective
+        val expectedY = 56f + 15.5f * perspective
+
+        assertNear(expectedX, pivot.x)
+        assertNear(expectedY, pivot.y)
     }
 
     @Test
     fun `uses bone pivots as bounds when geometry has no cubes`() {
         val result = NpcBonePivotViewportProjection.project(
             bones = listOf(
-                createBone("root", Vec3(0f, 0f, 0f)),
-                createBone("arm", Vec3(2f, 0f, 0f))
+                createBone(
+                    "root",
+                    Vec3(0f, 0f, 0f)
+                ),
+                createBone(
+                    "arm",
+                    Vec3(2f, 0f, 0f)
+                )
             ),
             cubeVertices = emptyList(),
             viewportWidth = 200f,
