@@ -26,9 +26,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import net.foxmediax.app.npc.GeckoGeometryBoneStructureEditor
 import net.foxmediax.app.npc.GeckoGeometryCubeStructureEditor
 import net.foxmediax.app.npc.GeckoGeometryBoneStructureExporter
-import net.foxmediax.app.npc.GeckoGeometryCubeStructureExporter
 import net.foxmediax.app.npc.GeckoGeometryEditor
 import net.foxmediax.app.npc.GeckoGeometryGroupEditor
 import net.foxmediax.app.npc.GeckoGeometryHistory
@@ -182,24 +182,42 @@ fun NpcModelWorkspace(
     }
 
     /**
-     * Проверяет выделение после изменения структуры.
+     * Проверяет выделение после изменения структуры и Undo/Redo.
      *
-     * Если активный куб был удалён операцией Undo/Redo,
-     * выбирается ближайший доступный индекс.
+     * Если кость была переименована, ищет её по sourceName:
+     * это сохраняет выделение при отмене или повторе переименования.
      */
     fun reconcileCubeSelection(
-        geometry: GeckoGeometryLoader.Geometry
+        geometry: GeckoGeometryLoader.Geometry,
+        previousGeometry: GeckoGeometryLoader.Geometry? = null
     ) {
-        val boneName = selectedBoneName ?: return
+        val selectedName = selectedBoneName ?: return
 
-        val bone = geometry.bones.firstOrNull {
-            it.name == boneName
+        var bone = geometry.bones.firstOrNull {
+            it.name == selectedName
+        }
+
+        if (bone == null) {
+            val previousSourceName = previousGeometry
+                ?.bones
+                ?.firstOrNull {
+                    it.name == selectedName
+                }
+                ?.sourceName
+
+            if (previousSourceName != null) {
+                bone = geometry.bones.firstOrNull {
+                    it.sourceName == previousSourceName
+                }
+            }
         }
 
         if (bone == null) {
             clearModelSelection()
             return
         }
+
+        selectedBoneName = bone.name
 
         val validSelection = selectedCubeIndices
             .filter { it in bone.cubes.indices }
@@ -257,6 +275,152 @@ fun NpcModelWorkspace(
         saveError = false
     }
 
+    /**
+     * Создаёт новую корневую кость.
+     */
+    fun addRootBone(name: String) {
+        if (isSavingModel) return
+
+        val current = editableGeometry ?: return
+        val normalizedName = name.trim()
+
+        try {
+            val updated = GeckoGeometryBoneStructureEditor.addBone(
+                geometry = current,
+                name = normalizedName
+            )
+
+            commitGeometry(updated)
+            selectBone(normalizedName)
+        } catch (error: Exception) {
+            saveMessage = error.message
+                ?: "Не удалось создать корневую кость."
+            saveError = true
+        }
+    }
+
+    /**
+     * Создаёт дочернюю кость с Pivot родителя.
+     */
+    fun addChildBone(
+        parentName: String,
+        name: String
+    ) {
+        if (isSavingModel) return
+
+        val current = editableGeometry ?: return
+        val normalizedName = name.trim()
+
+        val parent = current.bones.firstOrNull {
+            it.name == parentName
+        } ?: return
+
+        try {
+            val updated = GeckoGeometryBoneStructureEditor.addBone(
+                geometry = current,
+                name = normalizedName,
+                parentName = parentName,
+                pivot = parent.pivot
+            )
+
+            commitGeometry(updated)
+            selectBone(normalizedName)
+        } catch (error: Exception) {
+            saveMessage = error.message
+                ?: "Не удалось создать дочернюю кость."
+            saveError = true
+        }
+    }
+
+    /**
+     * Переименовывает кость и обновляет её выделение.
+     */
+    fun renameModelBone(
+        currentName: String,
+        newName: String
+    ) {
+        if (isSavingModel) return
+
+        val current = editableGeometry ?: return
+        val normalizedName = newName.trim()
+
+        try {
+            val updated = GeckoGeometryBoneStructureEditor.renameBone(
+                geometry = current,
+                currentName = currentName,
+                newName = normalizedName
+            )
+
+            commitGeometry(updated)
+            selectBone(normalizedName)
+        } catch (error: Exception) {
+            saveMessage = error.message
+                ?: "Не удалось переименовать кость."
+            saveError = true
+        }
+    }
+
+    /**
+     * Изменяет родителя кости с проверкой на циклы
+     * внутри GeckoGeometryBoneStructureEditor.
+     */
+    fun reparentModelBone(
+        boneName: String,
+        parentName: String?
+    ) {
+        if (isSavingModel) return
+
+        val current = editableGeometry ?: return
+
+        try {
+            val updated = GeckoGeometryBoneStructureEditor.reparentBone(
+                geometry = current,
+                boneName = boneName,
+                parentName = parentName
+            )
+
+            commitGeometry(updated)
+            selectBone(boneName)
+        } catch (error: Exception) {
+            saveMessage = error.message
+                ?: "Не удалось изменить родителя кости."
+            saveError = true
+        }
+    }
+
+    /**
+     * Удаляет только пустую конечную кость.
+     * После удаления выделяет родителя или другую доступную кость.
+     */
+    fun removeModelBone(boneName: String) {
+        if (isSavingModel) return
+
+        val current = editableGeometry ?: return
+
+        val target = current.bones.firstOrNull {
+            it.name == boneName
+        } ?: return
+
+        val nextSelection = target.parent
+            ?: current.bones.firstOrNull {
+                it.name != boneName
+            }?.name
+
+        try {
+            val updated = GeckoGeometryBoneStructureEditor.removeBone(
+                geometry = current,
+                boneName = boneName
+            )
+
+            commitGeometry(updated)
+            selectBone(nextSelection)
+        } catch (error: Exception) {
+            saveMessage = error.message
+                ?: "Не удалось удалить кость."
+            saveError = true
+        }
+    }
+
     fun updateBoneTransform(
         boneName: String,
         pivot: GeckoGeometryLoader.Vec3,
@@ -274,17 +438,35 @@ fun NpcModelWorkspace(
         )
     }
 
+    /**
+     * Восстанавливает исходную трансформацию кости.
+     *
+     * Для переименованных костей исходная запись ищется
+     * через sourceName.
+     */
     fun restoreBoneTransform(
         boneName: String
     ) {
         val current = editableGeometry ?: return
         val original = originalGeometryState ?: return
 
+        val currentBone = current.bones.firstOrNull {
+            it.name == boneName
+        } ?: return
+
+        val sourceName = currentBone.sourceName
+
+        val originalBone = original.bones.firstOrNull {
+            it.name == boneName ||
+                    (sourceName != null && it.name == sourceName)
+        } ?: return
+
         commitGeometry(
-            GeckoGeometryEditor.restoreBoneTransform(
+            GeckoGeometryEditor.updateBoneTransform(
                 geometry = current,
-                originalGeometry = original,
-                boneName = boneName
+                boneName = boneName,
+                pivot = originalBone.pivot,
+                rotation = originalBone.rotation
             )
         )
     }
@@ -496,8 +678,11 @@ fun NpcModelWorkspace(
         val sourceIndex = currentCube.sourceIndex
             ?: return
 
+        val sourceName = currentBone.sourceName
+
         val originalBone = original.bones.firstOrNull {
-            it.name == boneName
+            it.name == boneName ||
+                    (sourceName != null && it.name == sourceName)
         } ?: return
 
         val originalCube = originalBone.cubes.firstOrNull {
@@ -802,7 +987,12 @@ fun NpcModelWorkspace(
             ?: return
 
         editableGeometry = restored
-        reconcileCubeSelection(restored)
+
+        reconcileCubeSelection(
+            geometry = restored,
+            previousGeometry = current
+        )
+
         historyRevision++
 
         saveMessage = null
@@ -820,7 +1010,12 @@ fun NpcModelWorkspace(
             ?: return
 
         editableGeometry = restored
-        reconcileCubeSelection(restored)
+
+        reconcileCubeSelection(
+            geometry = restored,
+            previousGeometry = current
+        )
+
         historyRevision++
 
         saveMessage = null
@@ -830,8 +1025,8 @@ fun NpcModelWorkspace(
     /**
      * Сохраняет модель, а затем заново загружает её из JSON.
      *
-     * Это важно для новых кубов: после сохранения они должны
-     * получить sourceIndex из реального JSON-файла.
+     * Это важно для новых костей и кубов: после сохранения
+     * модель повторно загружается из реального JSON-файла.
      */
     fun saveGeometry() {
         val sourceFile = modelFile ?: return
@@ -1066,6 +1261,21 @@ fun NpcModelWorkspace(
                 .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            NpcBoneTreePanel(
+                bones = editableGeometry?.bones.orEmpty(),
+                selectedBoneName = selectedBoneName,
+                enabled = editableGeometry != null && !isSavingModel,
+                onSelectBone = ::selectBone,
+                onAddRoot = ::addRootBone,
+                onAddChild = ::addChildBone,
+                onRenameBone = ::renameModelBone,
+                onReparentBone = ::reparentModelBone,
+                onRemoveBone = ::removeModelBone,
+                modifier = Modifier
+                    .width(230.dp)
+                    .fillMaxHeight()
+            )
+
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1260,12 +1470,19 @@ fun NpcBoneInspector(
         }
     }
 
+    val selectedBoneSourceName = selectedBone?.sourceName
+
     val originalBone = remember(
         originalGeometry,
-        selectedBoneName
+        selectedBoneName,
+        selectedBoneSourceName
     ) {
         originalGeometry?.bones?.firstOrNull {
-            it.name == selectedBoneName
+            it.name == selectedBoneName ||
+                    (
+                            selectedBoneSourceName != null &&
+                                    it.name == selectedBoneSourceName
+                            )
         }
     }
 
