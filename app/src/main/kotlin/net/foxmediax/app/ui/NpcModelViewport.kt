@@ -670,7 +670,24 @@ fun NpcModelViewport(
                 )
             }
 
-            if (transformedCubes.isEmpty()) {
+            NpcBonePivotOverlay(
+                geometry = geometry,
+                cubeVertices = transformedCubes.flatMap {
+                    it.vertices
+                },
+                viewportSize = viewportSize,
+                yaw = yaw,
+                pitch = pitch,
+                zoom = zoom,
+                selectedBoneName = selectedBoneName,
+                onBoneSelected = onBoneSelected,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (
+                transformedCubes.isEmpty() &&
+                geometry?.bones.isNullOrEmpty()
+            ) {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -688,6 +705,27 @@ fun NpcModelViewport(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
+            }
+
+            if (
+                transformedCubes.isEmpty() &&
+                !geometry?.bones.isNullOrEmpty()
+            ) {
+                Text(
+                    text = "Кубов пока нет — выбирай кости по маркерам Pivot",
+                    color = StudioColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            StudioColors.Surface.copy(alpha = 0.94f),
+                            RoundedCornerShape(6.dp)
+                        )
+                        .padding(
+                            horizontal = 9.dp,
+                            vertical = 6.dp
+                        )
+                )
             }
 
             if (
