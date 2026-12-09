@@ -143,6 +143,12 @@ fun ProjectWorkspace(
                     )
                 }
 
+                WorkspaceTab.QUESTS -> {
+                    QuestPane(
+                        projectRoot = projectRoot
+                    )
+                }
+
                 WorkspaceTab.SETTINGS -> {
                     SettingsPane(
                         projectRoot = projectRoot,
