@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.project
 
 import java.nio.file.Path
@@ -69,6 +70,28 @@ class ProjectAutoExportWatcherTest {
     }
 
     @Test
+    fun `quests directory deletion triggers synchronization`() {
+        assertTrue(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("quests"),
+                isDirectory = true
+            )
+        )
+    }
+
+    @Test
+    fun `nested quest directory deletion triggers synchronization`() {
+        assertTrue(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("quests/chapter.v2"),
+                isDirectory = true
+            )
+        )
+    }
+
+    @Test
     fun `unrelated directory does not trigger synchronization`() {
         assertFalse(
             isRuntimeProjectPath(
@@ -109,6 +132,50 @@ class ProjectAutoExportWatcherTest {
                 projectRoot.resolve(
                     "npc/merchant/customs/models/merchant.geo.json"
                 ),
+                isDirectory = false
+            )
+        )
+    }
+
+    @Test
+    fun `runtime quest file triggers synchronization`() {
+        assertTrue(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("quests/intro.fxquest"),
+                isDirectory = false
+            )
+        )
+    }
+
+    @Test
+    fun `nested runtime quest file triggers synchronization`() {
+        assertTrue(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("quests/chapter/intro.fxquest"),
+                isDirectory = false
+            )
+        )
+    }
+
+    @Test
+    fun `unsupported quest file does not trigger synchronization`() {
+        assertFalse(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("quests/README.txt"),
+                isDirectory = false
+            )
+        )
+    }
+
+    @Test
+    fun `hidden quest file does not trigger synchronization`() {
+        assertFalse(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("quests/.draft.fxquest"),
                 isDirectory = false
             )
         )
