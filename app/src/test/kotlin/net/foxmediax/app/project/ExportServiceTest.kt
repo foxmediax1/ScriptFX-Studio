@@ -241,6 +241,64 @@ class ExportServiceTest {
     }
 
     @Test
+    fun `runtime quest definition is exported unchanged`() {
+        val project = createProject()
+        val minecraft = createMinecraftDirectory()
+
+        val questContent = """
+            {
+              "id": "intro",
+              "title": "Первое задание",
+              "description": "Проверка экспорта квестов",
+              "objectives": [
+                {
+                  "id": "start",
+                  "text": "Начать приключение",
+                  "target": 1,
+                  "x": 120.0,
+                  "y": 80.0
+                }
+              ],
+              "edges": []
+            }
+        """.trimIndent()
+
+        val sourceQuest = File(
+            project,
+            "quests/intro.fxquest"
+        )
+
+        sourceQuest.parentFile.mkdirs()
+        sourceQuest.writeText(questContent)
+
+        val result = ExportService.export(
+            projectRoot = project,
+            targetDir = minecraft
+        )
+
+        assertTrue(
+            result.success,
+            result.message
+        )
+
+        val exportedQuest = File(
+            minecraft,
+            "config/scriptfx/projects/${project.name}/quests/intro.fxquest"
+        )
+
+        assertTrue(
+            exportedQuest.isFile,
+            "Файл квеста не был экспортирован."
+        )
+
+        assertEquals(
+            questContent,
+            exportedQuest.readText(),
+            "Содержимое квеста изменилось во время экспорта."
+        )
+    }
+
+    @Test
     fun `missing CALL target blocks export`() {
         val project = createProject()
         val minecraft = createMinecraftDirectory()
