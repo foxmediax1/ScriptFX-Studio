@@ -245,23 +245,30 @@ class ExportServiceTest {
         val project = createProject()
         val minecraft = createMinecraftDirectory()
 
+        // Валидатор проекта требует хотя бы один runtime-сценарий.
+        writeScenario(
+            projectRoot = project,
+            relativePath = "main.sfxs",
+            graph = NodeGraph.defaultTemplate()
+        )
+
         val questContent = """
+        {
+          "id": "intro",
+          "title": "Первое задание",
+          "description": "Проверка экспорта квестов",
+          "objectives": [
             {
-              "id": "intro",
-              "title": "Первое задание",
-              "description": "Проверка экспорта квестов",
-              "objectives": [
-                {
-                  "id": "start",
-                  "text": "Начать приключение",
-                  "target": 1,
-                  "x": 120.0,
-                  "y": 80.0
-                }
-              ],
-              "edges": []
+              "id": "start",
+              "text": "Начать приключение",
+              "target": 1,
+              "x": 120.0,
+              "y": 80.0
             }
-        """.trimIndent()
+          ],
+          "edges": []
+        }
+    """.trimIndent()
 
         val sourceQuest = File(
             project,
