@@ -28,7 +28,7 @@ import net.foxmediax.app.project.ProjectOpenRecoveryService
 import net.foxmediax.app.project.ProjectRecoveryInspector
 import net.foxmediax.app.project.ProjectRestoreJournalStore
 import net.foxmediax.app.project.ProjectService
-import net.foxmediax.app.ui.ProjectWorkspace
+import net.foxmediax.app.ui.ModernProjectWorkspace
 import net.foxmediax.app.ui.ScriptFXStudioTheme
 import net.foxmediax.app.ui.StudioHome
 import net.foxmediax.app.ui.WorkspaceTab
@@ -346,8 +346,7 @@ fun main(args: Array<String>) = application {
 
                     val opened = currentScreen.openedProject
 
-                    ProjectWorkspace(
-                        project = opened.manifest,
+                    ModernProjectWorkspace(
                         projectRoot = opened.root,
                         initialTab = currentScreen.initialWorkspace,
                         onBackToHome = {
@@ -357,9 +356,9 @@ fun main(args: Array<String>) = application {
                 }
             }
 
-            // ================================================
+            // =================================================
             // PROJECT OPENING
-            // ================================================
+            // =================================================
 
             openingProject?.let { project ->
 
@@ -384,9 +383,9 @@ fun main(args: Array<String>) = application {
                 )
             }
 
-            // ================================================
+            // =================================================
             // LAUNCH CONTEXT ERROR
-            // ================================================
+            // =================================================
 
             launchContextError?.let { message ->
 
@@ -412,9 +411,9 @@ fun main(args: Array<String>) = application {
                 )
             }
 
-            // ================================================
+            // =================================================
             // RECOVERY ERROR
-            // ================================================
+            // =================================================
 
             openingError?.let { message ->
 
@@ -615,9 +614,9 @@ fun main(args: Array<String>) = application {
                 )
             }
 
-            // ================================================
+            // =================================================
             // SUCCESSFUL RECOVERY NOTICE
-            // ================================================
+            // =================================================
 
             recoveryNotice?.let { message ->
 
