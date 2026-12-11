@@ -26,6 +26,8 @@ import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
 import net.foxmediax.app.hud.HudElementAlignment
 import net.foxmediax.app.hud.HudElementLayoutEditor
+import net.foxmediax.app.hud.HudLayerAction
+import net.foxmediax.app.hud.HudLayerEditor
 
 @Composable
 fun HudPane(
@@ -614,6 +616,68 @@ fun HudPane(
     }
 
     // =====================================================
+// MOVE SELECTED LAYER
+// =====================================================
+
+    fun moveSelectedLayer(
+        action: HudLayerAction
+    ) {
+        val current = definition ?: return
+        val id = selectedElementId ?: return
+
+        try {
+            val updated = HudLayerEditor.move(
+                definition = current,
+                elementId = id,
+                action = action
+            )
+
+            if (updated === current) {
+                setStatus(
+                    when (action) {
+                        HudLayerAction.BRING_TO_FRONT ->
+                            "Элемент уже находится на переднем плане."
+
+                        HudLayerAction.MOVE_FORWARD ->
+                            "Элемент уже находится на переднем плане."
+
+                        HudLayerAction.MOVE_BACKWARD ->
+                            "Элемент уже находится на заднем плане."
+
+                        HudLayerAction.SEND_TO_BACK ->
+                            "Элемент уже находится на заднем плане."
+                    }
+                )
+                return
+            }
+
+            definition = updated
+            hasChanges = true
+
+            setStatus(
+                when (action) {
+                    HudLayerAction.BRING_TO_FRONT ->
+                        "Элемент перемещён на передний план."
+
+                    HudLayerAction.MOVE_FORWARD ->
+                        "Элемент поднят на один слой."
+
+                    HudLayerAction.MOVE_BACKWARD ->
+                        "Элемент опущен на один слой."
+
+                    HudLayerAction.SEND_TO_BACK ->
+                        "Элемент перемещён на задний план."
+                }
+            )
+        } catch (error: Exception) {
+            setStatus(
+                "Ошибка изменения слоя: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
     // REMOVE SELECTED ELEMENT
     // =====================================================
 
@@ -1181,6 +1245,15 @@ fun HudPane(
 
                     HorizontalDivider(
                         color = StudioColors.Border
+                    )
+
+                    HudLayerInspector(
+                        definition = current,
+                        selectedElementId = selectedElementId,
+                        onSelectElement = { id ->
+                            selectedElementId = id
+                        },
+                        onMoveLayer = ::moveSelectedLayer
                     )
 
                     // VALIDATION
@@ -1902,6 +1975,212 @@ private fun HudLayoutInspector(
             color = StudioColors.TextMuted,
             style = MaterialTheme.typography.labelSmall
         )
+    }
+}
+
+// =========================================================
+// HUD LAYER INSPECTOR
+// =========================================================
+
+@Composable
+private fun HudLayerInspector(
+    definition: HudDefinition,
+    selectedElementId: String?,
+    onSelectElement: (String) -> Unit,
+    onMoveLayer: (HudLayerAction) -> Unit
+) {
+    val selectedIndex = definition.elements.indexOfFirst {
+        it.id == selectedElementId
+    }
+
+    val canMoveForward =
+        selectedIndex >= 0 &&
+                selectedIndex < definition.elements.lastIndex
+
+    val canMoveBackward =
+        selectedIndex > 0
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            "Слои HUD",
+            color = StudioColors.Text,
+            style = MaterialTheme.typography.titleSmall
+        )
+
+        Text(
+            "Верхний элемент списка отображается поверх остальных.",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.bodySmall
+        )
+
+        if (definition.elements.isEmpty()) {
+            Text(
+                "Элементов пока нет.",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            return
+        }
+
+        // -------------------------------------------------
+        // LAYER LIST
+        // -------------------------------------------------
+
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            definition.elements
+                .asReversed()
+                .forEachIndexed { displayIndex, element ->
+
+                    val isSelected =
+                        element.id == selectedElementId
+
+                    val layerLabel = when (displayIndex) {
+                        0 -> "ПЕРЕДНИЙ"
+                        definition.elements.lastIndex -> "ЗАДНИЙ"
+                        else -> "СЛОЙ ${definition.elements.size - displayIndex}"
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (isSelected) {
+                                    StudioColors.AccentSoft
+                                } else {
+                                    StudioColors.SurfaceAlt
+                                }
+                            )
+                            .border(
+                                1.dp,
+                                if (isSelected) {
+                                    StudioColors.Accent
+                                } else {
+                                    StudioColors.Border
+                                },
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable {
+                                onSelectElement(element.id)
+                            }
+                            .padding(
+                                horizontal = 9.dp,
+                                vertical = 7.dp
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                element.id,
+                                color = if (isSelected) {
+                                    StudioColors.AccentHover
+                                } else {
+                                    StudioColors.Text
+                                },
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+
+                            Text(
+                                "${element.type.displayName()} · $layerLabel",
+                                color = StudioColors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+
+                        Text(
+                            if (element.visible) "ВИДИМ" else "СКРЫТ",
+                            color = if (element.visible) {
+                                StudioColors.Success
+                            } else {
+                                StudioColors.TextMuted
+                            },
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+        }
+
+        HorizontalDivider(
+            color = StudioColors.Border
+        )
+
+        Text(
+            "Порядок выбранного элемента",
+            color = StudioColors.Text,
+            style = MaterialTheme.typography.labelMedium
+        )
+
+        // -------------------------------------------------
+        // MOVE TO FRONT / BACK
+        // -------------------------------------------------
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onMoveLayer(HudLayerAction.BRING_TO_FRONT)
+                },
+                enabled = canMoveForward,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    "На передний"
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onMoveLayer(HudLayerAction.SEND_TO_BACK)
+                },
+                enabled = canMoveBackward,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    "На задний"
+                )
+            }
+        }
+
+        // -------------------------------------------------
+        // MOVE ONE LAYER
+        // -------------------------------------------------
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onMoveLayer(HudLayerAction.MOVE_FORWARD)
+                },
+                enabled = canMoveForward,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Выше")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onMoveLayer(HudLayerAction.MOVE_BACKWARD)
+                },
+                enabled = canMoveBackward,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Ниже")
+            }
+        }
     }
 }
 
