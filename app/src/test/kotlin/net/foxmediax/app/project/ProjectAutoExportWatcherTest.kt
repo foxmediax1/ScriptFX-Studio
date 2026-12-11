@@ -92,6 +92,61 @@ class ProjectAutoExportWatcherTest {
     }
 
     @Test
+    fun `triggers directory deletion triggers synchronization`() {
+        assertTrue(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("triggers"),
+                isDirectory = true
+            )
+        )
+    }
+
+    @Test
+    fun `runtime trigger definition file triggers synchronization`() {
+        assertTrue(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("triggers/forest_enter.json"),
+                isDirectory = false
+            )
+        )
+    }
+
+    @Test
+    fun `uppercase json trigger extension triggers synchronization`() {
+        assertTrue(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("triggers/forest_enter.JSON"),
+                isDirectory = false
+            )
+        )
+    }
+
+    @Test
+    fun `hidden trigger definition does not trigger synchronization`() {
+        assertFalse(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("triggers/.draft.json"),
+                isDirectory = false
+            )
+        )
+    }
+
+    @Test
+    fun `unsupported trigger file does not trigger synchronization`() {
+        assertFalse(
+            isRuntimeProjectPath(
+                projectRoot,
+                projectRoot.resolve("triggers/README.txt"),
+                isDirectory = false
+            )
+        )
+    }
+
+    @Test
     fun `unrelated directory does not trigger synchronization`() {
         assertFalse(
             isRuntimeProjectPath(
