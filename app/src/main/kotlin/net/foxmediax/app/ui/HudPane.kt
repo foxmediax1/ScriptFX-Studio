@@ -24,6 +24,8 @@ import java.util.Locale
 import net.foxmediax.app.hud.HudImageImportService
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
+import net.foxmediax.app.hud.HudElementAlignment
+import net.foxmediax.app.hud.HudElementLayoutEditor
 
 @Composable
 fun HudPane(
@@ -63,6 +65,18 @@ fun HudPane(
 
     var previewRevision by remember(projectRoot) {
         mutableIntStateOf(0)
+    }
+
+    var snapToGrid by remember(projectRoot) {
+        mutableStateOf(false)
+    }
+
+    var gridSize by remember(projectRoot) {
+        mutableIntStateOf(8)
+    }
+
+    var alignmentReferenceId by remember(projectRoot) {
+        mutableStateOf<String?>(null)
     }
 
     var status by remember(projectRoot) {
@@ -458,9 +472,9 @@ fun HudPane(
 
         val current = definition ?: return
 
-        if (current.elements.none { it.id == id }) {
-            return
-        }
+        val element = current.elements.firstOrNull {
+            it.id == id
+        } ?: return
 
         val safeX = x.coerceIn(
             -HudDefinition.MAX_POSITION,
@@ -472,20 +486,131 @@ fun HudPane(
             HudDefinition.MAX_POSITION
         )
 
+        val moved = element.copy(
+            x = safeX,
+            y = safeY
+        )
+
+        val positioned = if (snapToGrid) {
+            HudElementLayoutEditor.snapPosition(
+                element = moved,
+                gridSize = gridSize.coerceIn(
+                    HudElementLayoutEditor.MIN_GRID_SIZE,
+                    HudElementLayoutEditor.MAX_GRID_SIZE
+                )
+            )
+        } else {
+            moved
+        }
+
         definition = current.copy(
-            elements = current.elements.map { element ->
-                if (element.id == id) {
-                    element.copy(
-                        x = safeX,
-                        y = safeY
-                    )
-                } else {
-                    element
-                }
+            elements = current.elements.map { item ->
+                if (item.id == id) positioned else item
             }
         )
 
         hasChanges = true
+    }
+
+    // =====================================================
+// DUPLICATE SELECTED ELEMENT
+// =====================================================
+
+    fun duplicateSelectedElement() {
+        val current = definition ?: return
+        val id = selectedElementId ?: return
+
+        if (current.elements.size >= HudDefinition.MAX_ELEMENTS) {
+            setStatus(
+                "Достигнут максимальный размер списка элементов HUD.",
+                true
+            )
+            return
+        }
+
+        try {
+            val result = HudElementLayoutEditor.duplicate(
+                definition = current,
+                elementId = id
+            )
+
+            definition = result.definition
+
+            selectedElementId =
+                result.duplicatedElement.id
+
+            alignmentReferenceId = id
+            hasChanges = true
+
+            setStatus(
+                "Создана копия элемента: ${result.duplicatedElement.id}"
+            )
+        } catch (error: Exception) {
+            setStatus(
+                "Не удалось дублировать элемент: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
+// ALIGN SELECTED ELEMENT
+// =====================================================
+
+    fun alignSelectedElement(
+        alignment: HudElementAlignment
+    ) {
+        val current = definition ?: return
+        val selectedId = selectedElementId ?: return
+
+        val selected = current.elements.firstOrNull {
+            it.id == selectedId
+        } ?: return
+
+        val references = current.elements.filter {
+            it.id != selectedId
+        }
+
+        val reference = references.firstOrNull {
+            it.id == alignmentReferenceId
+        } ?: references.firstOrNull()
+
+        if (reference == null) {
+            setStatus(
+                "Для выравнивания добавь ещё один элемент.",
+                true
+            )
+            return
+        }
+
+        try {
+            val aligned = HudElementLayoutEditor.align(
+                element = selected,
+                reference = reference,
+                alignment = alignment
+            )
+
+            definition = current.copy(
+                elements = current.elements.map { element ->
+                    if (element.id == selectedId) {
+                        aligned
+                    } else {
+                        element
+                    }
+                }
+            )
+
+            hasChanges = true
+
+            setStatus(
+                "Элемент выровнен относительно '${reference.id}'."
+            )
+        } catch (error: Exception) {
+            setStatus(
+                "Ошибка выравнивания: ${error.message}",
+                true
+            )
+        }
     }
 
     // =====================================================
@@ -591,6 +716,16 @@ fun HudPane(
     val selectedElement = current?.elements?.firstOrNull {
         it.id == selectedElementId
     }
+
+    val alignmentReferences = current?.elements
+        ?.filter {
+            it.id != selectedElementId
+        }
+        .orEmpty()
+
+    val alignmentReference = alignmentReferences.firstOrNull {
+        it.id == alignmentReferenceId
+    } ?: alignmentReferences.firstOrNull()
 
     val validationIssues =
         current?.validationIssues().orEmpty()
@@ -844,6 +979,15 @@ fun HudPane(
                         Text("+ Изображение")
                     }
 
+                    OutlinedButton(
+                        onClick = ::duplicateSelectedElement,
+                        enabled = selectedElement != null &&
+                                current != null &&
+                                current.elements.size < HudDefinition.MAX_ELEMENTS
+                    ) {
+                        Text("Дублировать")
+                    }
+
                     Spacer(Modifier.weight(1f))
 
                     OutlinedButton(
@@ -887,7 +1031,9 @@ fun HudPane(
                             onSelectElement = { id ->
                                 selectedElementId = id
                             },
-                            onMoveElement = ::moveElement
+                            onMoveElement = ::moveElement,
+                            showSnapGrid = snapToGrid,
+                            snapGridSize = gridSize
                         )
                     }
                 }
@@ -1006,6 +1152,31 @@ fun HudPane(
                                 updated
                             }
                         }
+                    )
+
+                    HorizontalDivider(
+                        color = StudioColors.Border
+                    )
+
+                    HudLayoutInspector(
+                        selectedElement = selectedElement,
+                        referenceElements = alignmentReferences,
+                        selectedReferenceId = alignmentReference?.id,
+                        snapToGrid = snapToGrid,
+                        gridSize = gridSize,
+                        onSnapToGridChange = { enabled ->
+                            snapToGrid = enabled
+                        },
+                        onGridSizeChange = { value ->
+                            gridSize = value.coerceIn(
+                                HudElementLayoutEditor.MIN_GRID_SIZE,
+                                HudElementLayoutEditor.MAX_GRID_SIZE
+                            )
+                        },
+                        onReferenceChange = { id ->
+                            alignmentReferenceId = id
+                        },
+                        onAlign = ::alignSelectedElement
                     )
 
                     HorizontalDivider(
@@ -1531,6 +1702,206 @@ private fun HudElementInspector(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun HudLayoutInspector(
+    selectedElement: HudElement?,
+    referenceElements: List<HudElement>,
+    selectedReferenceId: String?,
+    snapToGrid: Boolean,
+    gridSize: Int,
+    onSnapToGridChange: (Boolean) -> Unit,
+    onGridSizeChange: (Int) -> Unit,
+    onReferenceChange: (String) -> Unit,
+    onAlign: (HudElementAlignment) -> Unit
+) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            "Расположение",
+            color = StudioColors.Text,
+            style = MaterialTheme.typography.titleSmall
+        )
+
+        if (selectedElement == null) {
+            Text(
+                "Выбери элемент для настройки расположения.",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            return
+        }
+
+        // GRID SNAP
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = snapToGrid,
+                onCheckedChange = onSnapToGridChange
+            )
+
+            Text(
+                "Привязка к сетке",
+                color = StudioColors.Text,
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        if (snapToGrid) {
+            HudIntField(
+                label = "Шаг сетки",
+                value = gridSize,
+                onValueChange = { value ->
+                    onGridSizeChange(value)
+                }
+            )
+
+            Text(
+                "Перетаскивание будет округлять координаты " +
+                        "до ближайшего шага сетки.",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+
+        HorizontalDivider(
+            color = StudioColors.Border
+        )
+
+        // ALIGNMENT REFERENCE
+
+        Text(
+            "Выравнивание относительно",
+            color = StudioColors.Text,
+            style = MaterialTheme.typography.labelMedium
+        )
+
+        if (referenceElements.isEmpty()) {
+            Text(
+                "Добавь второй элемент, чтобы использовать выравнивание.",
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.bodySmall
+            )
+
+            return
+        }
+
+        val referenceId = referenceElements
+            .firstOrNull {
+                it.id == selectedReferenceId
+            }
+            ?.id
+            ?: referenceElements.first().id
+
+        HudDropdown(
+            label = "Опорный элемент",
+            value = referenceId,
+            options = referenceElements.map {
+                it.id
+            },
+            optionLabel = { id ->
+                val item = referenceElements.firstOrNull {
+                    it.id == id
+                }
+
+                if (item != null) {
+                    "${item.id} (${item.type.displayName()})"
+                } else {
+                    id
+                }
+            },
+            onSelected = onReferenceChange
+        )
+
+        Text(
+            "Горизонтальное выравнивание",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onAlign(HudElementAlignment.LEFT)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Лево")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onAlign(HudElementAlignment.CENTER_X)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Центр")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onAlign(HudElementAlignment.RIGHT)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Право")
+            }
+        }
+
+        Text(
+            "Вертикальное выравнивание",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onAlign(HudElementAlignment.TOP)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Верх")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onAlign(HudElementAlignment.CENTER_Y)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Центр")
+            }
+
+            OutlinedButton(
+                onClick = {
+                    onAlign(HudElementAlignment.BOTTOM)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Низ")
+            }
+        }
+
+        Text(
+            "Выравнивание изменяет только координату выбранной оси. " +
+                    "Размер элемента сохраняется.",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
     }
 }
 
