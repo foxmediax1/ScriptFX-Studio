@@ -161,6 +161,12 @@ fun ProjectWorkspace(
                     )
                 }
 
+                WorkspaceTab.PARTICLES -> {
+                    ParticlePane(
+                        projectRoot = projectRoot
+                    )
+                }
+
                 WorkspaceTab.SETTINGS -> {
                     SettingsPane(
                         projectRoot = projectRoot,
