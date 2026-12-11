@@ -4,7 +4,6 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
@@ -332,10 +331,14 @@ class ParticleStore(
             )
         }
 
+        val particleRoot = particleDirectory(create = false)
+            ?: throw IOException(
+                "Папка частиц недоступна."
+            )
+
         ensureInside(
-            particleDirectory(create = false)
-                ?: throw IOException("Папка частиц недоступна."),
-            directory
+            parent = particleRoot,
+            candidate = directory
         )
 
         val children = directory.listFiles()
@@ -373,9 +376,8 @@ class ParticleStore(
                 }
 
                 ensureInside(
-                    particleDirectory(create = false)
-                        ?: throw IOException("Папка частиц недоступна."),
-                    child
+                    parent = particleRoot,
+                    candidate = child
                 )
 
                 result += child
@@ -515,11 +517,12 @@ class ParticleStore(
             )
         }
 
-        ensureInside(
-            particleDirectory(create = false)
-                ?: throw IOException("Папка частиц недоступна."),
-            file
-        )
+        val particleRoot = particleDirectory(create = false)
+            ?: throw IOException(
+                "Папка частиц недоступна."
+            )
+
+        ensureInside(particleRoot, file)
 
         val content = file.readText(Charsets.UTF_8)
 
@@ -611,6 +614,16 @@ class ParticleStore(
         }
     }
 
+    /**
+     * Проверяет, что кандидат находится внутри разрешённого пути
+     * или совпадает с ним.
+     *
+     * Совпадение разрешено, поскольку при обходе дерева частиц
+     * корневая папка particles сама является проверяемой директорией.
+     *
+     * Path.startsWith сравнивает компоненты пути, а не строковый префикс,
+     * поэтому соседняя папка с похожим именем не проходит проверку.
+     */
     private fun ensureInside(
         parent: File,
         candidate: File
@@ -618,10 +631,7 @@ class ParticleStore(
         val parentPath = parent.canonicalFile.toPath()
         val candidatePath = candidate.canonicalFile.toPath()
 
-        if (
-            candidatePath == parentPath ||
-            !candidatePath.startsWith(parentPath)
-        ) {
+        if (!candidatePath.startsWith(parentPath)) {
             throw SecurityException(
                 "Путь выходит за пределы разрешённой директории: " +
                         candidate.absolutePath
