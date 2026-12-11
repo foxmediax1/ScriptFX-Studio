@@ -1154,8 +1154,8 @@ fun ParticlePane(
                         )
 
                         // =====================================================
-                        // COLOR
-                        // =====================================================
+// COLOR
+// =====================================================
 
                         ParticleSection("Цвет и прозрачность") {
                             Row(
@@ -1191,7 +1191,9 @@ fun ParticlePane(
                                     value = current.colorB,
                                     modifier = Modifier.weight(1f),
                                     onValueChange = { value ->
-                                        it.copy(colorB = value)
+                                        updateDefinition {
+                                            it.copy(colorB = value)
+                                        }
                                     }
                                 )
 
@@ -1201,7 +1203,9 @@ fun ParticlePane(
                                     value = current.colorA,
                                     modifier = Modifier.weight(1f),
                                     onValueChange = { value ->
-                                        it.copy(colorA = value)
+                                        updateDefinition {
+                                            it.copy(colorA = value)
+                                        }
                                     }
                                 )
                             }
