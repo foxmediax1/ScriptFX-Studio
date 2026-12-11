@@ -1,4 +1,3 @@
-
 @file:OptIn(ExperimentalComposeUiApi::class)
 
 package net.foxmediax.app.ui
@@ -424,7 +423,7 @@ fun NodeCanvas(
 
 
     // Результаты поиска пересчитываются при изменении графа
-// или поискового запроса.
+    // или поискового запроса.
     val searchResults = if (searchQuery.isBlank()) {
         emptyList()
     } else {
@@ -914,7 +913,7 @@ fun NodeCanvas(
         modifier = modifier
             .fillMaxSize()
             .clipToBounds()
-            .background(Color(0xFF121218))
+            .background(StudioColors.Canvas)
     ) {
         Canvas(
             modifier = Modifier
@@ -1092,8 +1091,7 @@ fun NodeCanvas(
                         // Начало создания связи.
                         val outputHit = hitOutPort(startWorld)
 
-
-// Перетаскивание за заголовок группы.
+                        // Перетаскивание за заголовок группы.
                         val groupHeaderHit = hitGroupHeader(startWorld)
 
                         if (groupHeaderHit != null) {
@@ -1438,7 +1436,7 @@ fun NodeCanvas(
             )
 
 
-// Группы отрисовываем позади связей и узлов.
+            // Группы отрисовываем позади связей и узлов.
             for (group in graph.groups) {
                 val bounds = calculateGroupBounds(group, graph)
                     ?: continue
@@ -1522,7 +1520,7 @@ fun NodeCanvas(
                 drawBezier(
                     start,
                     end,
-                    Color(0xFF8B7EC8),
+                    StudioColors.Accent.copy(alpha = 0.82f),
                     2.5f * scale
                 )
             }
@@ -1550,7 +1548,7 @@ fun NodeCanvas(
                     drawBezier(
                         start,
                         end,
-                        Color(0xFFC8B4FF),
+                        StudioColors.AccentHover,
                         2.5f * scale
                     )
                 }
@@ -1592,13 +1590,13 @@ fun NodeCanvas(
                 val rectSize = Size(width, height)
 
                 drawRect(
-                    color = Color(0x338B7EC8),
+                    color = StudioColors.Selection.copy(alpha = 0.26f),
                     topLeft = rectTopLeft,
                     size = rectSize
                 )
 
                 drawRect(
-                    color = Color(0xFFC8B4FF),
+                    color = StudioColors.AccentHover,
                     topLeft = rectTopLeft,
                     size = rectSize,
                     style = Stroke(width = 1.3f)
@@ -1607,21 +1605,21 @@ fun NodeCanvas(
         }
 
 
-// -----------------------------------------------------
-// NODE SEARCH
-// -----------------------------------------------------
+        // -----------------------------------------------------
+        // NODE SEARCH
+        // -----------------------------------------------------
 
         Surface(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(12.dp)
                 .width(280.dp),
-            color = Color(0xF51B1A24),
-            contentColor = Color(0xFFE8E8F0),
+            color = StudioColors.Surface.copy(alpha = 0.97f),
+            contentColor = StudioColors.Text,
             shape = RoundedCornerShape(9.dp),
             border = BorderStroke(
                 1.dp,
-                Color(0xFF49465C)
+                StudioColors.Border
             ),
             shadowElevation = 8.dp
         ) {
@@ -1688,7 +1686,7 @@ fun NodeCanvas(
                     placeholder = {
                         Text(
                             "Найти узел...",
-                            color = Color(0xFF858296)
+                            color = StudioColors.TextDisabled
                         )
                     },
                     textStyle = MaterialTheme.typography.bodyMedium
@@ -1701,7 +1699,7 @@ fun NodeCanvas(
                         Text(
                             "Ничего не найдено",
                             modifier = Modifier.padding(8.dp),
-                            color = Color(0xFF9995AA),
+                            color = StudioColors.TextMuted,
                             style = MaterialTheme.typography.bodySmall
                         )
                     } else {
@@ -1711,7 +1709,7 @@ fun NodeCanvas(
                                 horizontal = 8.dp,
                                 vertical = 4.dp
                             ),
-                            color = Color(0xFFAAA4C4),
+                            color = StudioColors.TextMuted,
                             style = MaterialTheme.typography.labelSmall
                         )
 
@@ -1724,13 +1722,13 @@ fun NodeCanvas(
                                     ) {
                                         Text(
                                             node.title,
-                                            color = Color(0xFFE8E8F0),
+                                            color = StudioColors.Text,
                                             maxLines = 1
                                         )
 
                                         Text(
                                             "${node.kind.name} • ${node.id}",
-                                            color = Color(0xFF9995AA),
+                                            color = StudioColors.TextMuted,
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1
                                         )
@@ -1740,7 +1738,7 @@ fun NodeCanvas(
                                     .fillMaxWidth()
                                     .background(
                                         if (index == searchSelectedIndex) {
-                                            Color(0xFF38334D)
+                                            StudioColors.AccentSoft
                                         } else {
                                             Color.Transparent
                                         }
@@ -1755,7 +1753,7 @@ fun NodeCanvas(
                             Text(
                                 "Показаны первые 8 результатов. Уточни запрос.",
                                 modifier = Modifier.padding(8.dp),
-                                color = Color(0xFF9995AA),
+                                color = StudioColors.TextMuted,
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }
@@ -1766,7 +1764,7 @@ fun NodeCanvas(
                                 horizontal = 8.dp,
                                 vertical = 5.dp
                             ),
-                            color = Color(0xFF777487),
+                            color = StudioColors.TextDisabled,
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
@@ -1775,9 +1773,9 @@ fun NodeCanvas(
         }
 
 
-// -----------------------------------------------------
-// MINIMAP
-// -----------------------------------------------------
+        // -----------------------------------------------------
+        // MINIMAP
+        // -----------------------------------------------------
 
         if (graph.nodes.isNotEmpty()) {
             Surface(
@@ -1786,11 +1784,11 @@ fun NodeCanvas(
                     .padding(12.dp)
                     .width(210.dp)
                     .height(145.dp),
-                color = Color(0xF51B1A24),
+                color = StudioColors.Surface.copy(alpha = 0.97f),
                 shape = RoundedCornerShape(9.dp),
                 border = BorderStroke(
                     1.dp,
-                    Color(0xFF49465C)
+                    StudioColors.Border
                 ),
                 shadowElevation = 8.dp
             ) {
@@ -1805,7 +1803,7 @@ fun NodeCanvas(
                                 start = 10.dp,
                                 top = 6.dp
                             ),
-                        color = Color(0xFFAAA4C4),
+                        color = StudioColors.TextMuted,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold
                     )
@@ -1922,7 +1920,7 @@ fun NodeCanvas(
                             )
 
                             drawLine(
-                                color = Color(0xFF8176AA),
+                                color = StudioColors.Accent.copy(alpha = 0.72f),
                                 start = start,
                                 end = end,
                                 strokeWidth = 1.2f
@@ -1940,15 +1938,7 @@ fun NodeCanvas(
                                 (NODE_H * transform.mapScale).coerceAtLeast(3f)
                             )
 
-                            val nodeColor = when (node.kind) {
-                                NodeKind.START -> Color(0xFF438B61)
-                                NodeKind.END -> Color(0xFFAD5555)
-                                NodeKind.IF -> Color(0xFF8263A8)
-                                NodeKind.WAIT, NodeKind.DELAY ->
-                                    Color(0xFFAE9A4C)
-
-                                else -> Color(0xFF77718F)
-                            }
+                            val nodeColor = nodeCanvasAccentColor(node.kind)
 
                             drawRoundRect(
                                 color = nodeColor,
@@ -1997,7 +1987,7 @@ fun NodeCanvas(
                                 viewportHeight > 0f
                             ) {
                                 drawRoundRect(
-                                    color = Color(0xFFC8B4FF),
+                                    color = StudioColors.AccentHover,
                                     topLeft = viewportTopLeft,
                                     size = Size(
                                         viewportWidth,
@@ -2014,8 +2004,7 @@ fun NodeCanvas(
         }
 
 
-
-// Контекстное меню.
+        // Контекстное меню.
         contextMenu?.let { menu ->
 
             val hasNodeTarget = menu.nodeId != null
@@ -2054,13 +2043,13 @@ fun NodeCanvas(
                 )
             ) {
                 Surface(
-                    color = Color(0xFF252431),
-                    contentColor = Color(0xFFE8E8F0),
+                    color = StudioColors.SurfaceAlt,
+                    contentColor = StudioColors.Text,
                     shape = RoundedCornerShape(8.dp),
                     shadowElevation = 12.dp,
                     border = BorderStroke(
                         1.dp,
-                        Color(0xFF49465C)
+                        StudioColors.Border
                     )
                 ) {
                     Column(
@@ -2263,7 +2252,7 @@ fun NodeCanvas(
                                             } else {
                                                 Modifier.border(
                                                     width = 1.dp,
-                                                    color = Color(0xFF777487),
+                                                    color = StudioColors.TextDisabled,
                                                     shape = CircleShape
                                                 )
                                             }
@@ -2308,37 +2297,11 @@ private fun DrawScope.drawGrid(
     panY: Float,
     scale: Float
 ) {
-    val step = 40f * scale
-    if (step <= 0f) return
-
-    val offsetX = ((panX % step) + step) % step
-    val offsetY = ((panY % step) + step) % step
-
-    val color = Color(0xFF1C1C24)
-
-    var x = offsetX
-
-    while (x < size.width) {
-        drawLine(
-            color,
-            Offset(x, 0f),
-            Offset(x, size.height),
-            1f
-        )
-        x += step
-    }
-
-    var y = offsetY
-
-    while (y < size.height) {
-        drawLine(
-            color,
-            Offset(0f, y),
-            Offset(size.width, y),
-            1f
-        )
-        y += step
-    }
+    drawScriptFxNodeGrid(
+        panX = panX,
+        panY = panY,
+        scale = scale
+    )
 }
 
 private fun DrawScope.drawBezier(
@@ -2385,183 +2348,14 @@ private fun DrawScope.drawNode(
     panY: Float,
     scale: Float
 ) {
-    val safeScale = scale.coerceIn(
-        MIN_SCALE,
-        MAX_SCALE
-    )
-
-    val topLeft = Offset(
-        panX + node.x * safeScale,
-        panY + node.y * safeScale
-    )
-
-    val width = NODE_W * safeScale
-    val height = NODE_H * safeScale
-    val radius = 8f * safeScale
-
-    val fill = when (node.kind) {
-        NodeKind.START -> Color(0xFF1B3A2A)
-        NodeKind.END -> Color(0xFF3A1B1B)
-        NodeKind.WAIT, NodeKind.DELAY -> Color(0xFF2A2A18)
-        NodeKind.IF -> Color(0xFF302647)
-        else -> Color(0xFF1E1E28)
-    }
-
-    drawRoundRect(
-        color = fill,
-        topLeft = topLeft,
-        size = Size(width, height),
-        cornerRadius = CornerRadius(radius, radius)
-    )
-
-    drawRoundRect(
-        color = if (selected) {
-            Color(0xFFC8B4FF)
-        } else {
-            Color(0xFF3A3A4A)
-        },
-        topLeft = topLeft,
-        size = Size(width, height),
-        cornerRadius = CornerRadius(radius, radius),
-        style = Stroke(
-            width = (if (selected) 2.5f else 1.2f) * safeScale
-        )
-    )
-
-    val textX = topLeft.x + 10f * safeScale
-    val titleY = topLeft.y + 8f * safeScale
-
-    val titleWidth = (
-            (if (node.kind == NodeKind.IF) {
-                NODE_W - 45f
-            } else {
-                NODE_W - 20f
-            }) * safeScale
-            ).coerceAtLeast(1f)
-
-    val titleHeight = (20f * safeScale).coerceAtLeast(1f)
-
-    drawTextSafely(
+    drawScriptFxNodeCard(
+        node = node,
+        selected = selected,
         textMeasurer = textMeasurer,
-        text = node.title,
-        topLeft = Offset(textX, titleY),
-        requestedSize = Size(titleWidth, titleHeight),
-        style = TextStyle(
-            color = Color(0xFFE8E8F0),
-            fontSize = (13f * safeScale.coerceAtMost(1.4f)).sp,
-            fontWeight = FontWeight.Medium
-        ),
-        overflow = TextOverflow.Ellipsis
+        panX = panX,
+        panY = panY,
+        scale = scale
     )
-
-    val subtitle = node.params.entries.firstOrNull()?.let {
-        "${it.key}: ${it.value}"
-    }.orEmpty()
-
-    if (subtitle.isNotEmpty()) {
-        drawTextSafely(
-            textMeasurer = textMeasurer,
-            text = subtitle,
-            topLeft = Offset(
-                textX,
-                topLeft.y + 31f * safeScale
-            ),
-            requestedSize = Size(
-                (NODE_W - 20f) * safeScale,
-                18f * safeScale
-            ),
-            style = TextStyle(
-                color = Color(0xFF9A9AB0),
-                fontSize = (11f * safeScale.coerceAtMost(1.4f)).sp
-            ),
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-
-    // Входной порт.
-    val inputPort = Offset(
-        topLeft.x,
-        topLeft.y + height / 2f
-    )
-
-    drawCircle(
-        color = Color(0xFF88CC88),
-        radius = PORT_R * safeScale,
-        center = inputPort
-    )
-
-    if (node.kind == NodeKind.IF) {
-        val truePort = Offset(
-            topLeft.x + width,
-            topLeft.y + height * 0.30f
-        )
-
-        val nextPort = Offset(
-            topLeft.x + width,
-            topLeft.y + height * 0.70f
-        )
-
-        drawCircle(
-            color = Color(0xFF72D49A),
-            radius = PORT_R * safeScale,
-            center = truePort
-        )
-
-        drawCircle(
-            color = Color(0xFF88AADD),
-            radius = PORT_R * safeScale,
-            center = nextPort
-        )
-
-        drawTextSafely(
-            textMeasurer = textMeasurer,
-            text = "T",
-            topLeft = Offset(
-                topLeft.x + width - 17f * safeScale,
-                topLeft.y + height * 0.30f - 5f * safeScale
-            ),
-            requestedSize = Size(
-                16f * safeScale,
-                14f * safeScale
-            ),
-            style = TextStyle(
-                color = Color(0xFF72D49A),
-                fontSize = (8f * safeScale.coerceAtMost(1.4f)).sp,
-                fontWeight = FontWeight.Bold
-            ),
-            overflow = TextOverflow.Clip
-        )
-
-        drawTextSafely(
-            textMeasurer = textMeasurer,
-            text = "N",
-            topLeft = Offset(
-                topLeft.x + width - 17f * safeScale,
-                topLeft.y + height * 0.70f - 5f * safeScale
-            ),
-            requestedSize = Size(
-                16f * safeScale,
-                14f * safeScale
-            ),
-            style = TextStyle(
-                color = Color(0xFF88AADD),
-                fontSize = (8f * safeScale.coerceAtMost(1.4f)).sp,
-                fontWeight = FontWeight.Bold
-            ),
-            overflow = TextOverflow.Clip
-        )
-    } else {
-        val outputPort = Offset(
-            topLeft.x + width,
-            topLeft.y + height / 2f
-        )
-
-        drawCircle(
-            color = Color(0xFF88AADD),
-            radius = PORT_R * safeScale,
-            center = outputPort
-        )
-    }
 }
 
 /**
