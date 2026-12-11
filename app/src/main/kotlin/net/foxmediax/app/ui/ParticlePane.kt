@@ -1748,6 +1748,7 @@ private fun <T> ParticleEnumField(
 }
 
 @Composable
+@Suppress("UNUSED_PARAMETER")
 private fun ParticleTextInput(
     label: String,
     value: String,
@@ -1756,22 +1757,20 @@ private fun ParticleTextInput(
     placeholder: String? = null,
     onValueChange: (String) -> Unit
 ) {
-    key(fieldKey) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = onValueChange,
-            modifier = modifier,
-            label = {
-                Text(label)
-            },
-            placeholder = {
-                placeholder?.let {
-                    Text(it)
-                }
-            },
-            singleLine = true
-        )
-    }
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier,
+        label = {
+            Text(label)
+        },
+        placeholder = {
+            if (placeholder != null) {
+                Text(placeholder)
+            }
+        },
+        singleLine = true
+    )
 }
 
 @Composable
