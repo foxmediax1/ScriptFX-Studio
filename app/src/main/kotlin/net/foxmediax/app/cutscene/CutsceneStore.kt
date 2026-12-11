@@ -349,7 +349,7 @@ class CutsceneStore(
         var previousScript: String? = null
 
         if (runtimeFile != null) {
-            val runtimeParent = runtimeDirectory
+            val runtimeParent = runtimeFile.parentFile
                 ?: throw IOException(
                     "Не удалось определить папку runtime-катсцен."
                 )
