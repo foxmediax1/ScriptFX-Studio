@@ -1,5 +1,6 @@
 package net.foxmediax.app.ui
 
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -9,89 +10,60 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.shape.RoundedCornerShape
 
 /**
- * Единая палитра ScriptFX Studio.
+ * Единая дизайн-система ScriptFX Studio.
  *
- * Все основные редакторы используют эти цвета,
- * поэтому изменение темы позволяет постепенно
- * обновлять дизайн приложения без переписывания логики.
+ * Graphite & Lavender:
+ * - графитовые поверхности;
+ * - нейтральные серые разделители;
+ * - фиолетовые активные состояния;
+ * - сиреневые акценты.
  */
 object StudioColors {
 
-    // =====================================================
     // BACKGROUNDS
-    // =====================================================
 
-    val Background = Color(0xFF0B1118)
+    val Background = Color(0xFF14131A)
+    val Surface = Color(0xFF1B1922)
+    val SurfaceAlt = Color(0xFF24212D)
+    val Panel = Color(0xFF191720)
+    val PanelRaised = Color(0xFF262330)
 
-    val Surface = Color(0xFF111923)
-
-    val SurfaceAlt = Color(0xFF172330)
-
-    val Panel = Color(0xFF101A25)
-
-    val PanelRaised = Color(0xFF1B2938)
-
-    // =====================================================
     // BORDERS
-    // =====================================================
 
-    val Border = Color(0xFF2A3A4A)
+    val Border = Color(0xFF3A3546)
+    val BorderSoft = Color(0xFF2D2936)
 
-    val BorderSoft = Color(0xFF202D3A)
+    // ACCENTS
 
-    // =====================================================
-    // ACCENT
-    // =====================================================
+    val Accent = Color(0xFFAA8BD8)
+    val AccentHover = Color(0xFFC9B2EC)
+    val AccentSoft = Color(0xFF342B45)
 
-    val Accent = Color(0xFF55B5D6)
-
-    val AccentHover = Color(0xFF7ACBE5)
-
-    val AccentSoft = Color(0xFF173746)
-
-    // =====================================================
     // TEXT
-    // =====================================================
 
-    val Text = Color(0xFFE8EEF5)
+    val Text = Color(0xFFF0EDF5)
+    val TextMuted = Color(0xFFAAA3B5)
+    val TextDisabled = Color(0xFF766F80)
 
-    val TextMuted = Color(0xFF91A2B5)
-
-    val TextDisabled = Color(0xFF5C6B7B)
-
-    // =====================================================
     // STATUS COLORS
-    // =====================================================
 
-    val Success = Color(0xFF4BC78E)
+    val Success = Color(0xFF79C99F)
+    val Warning = Color(0xFFE2B978)
+    val Error = Color(0xFFE58B96)
 
-    val Warning = Color(0xFFE6B45D)
-
-    val Error = Color(0xFFED747D)
-
-    // =====================================================
     // NODE COLORS
-    // =====================================================
 
-    val NodeGreen = Color(0xFF1D473A)
+    val NodeGreen = Color(0xFF254238)
+    val NodeRed = Color(0xFF482D38)
+    val NodeBlue = Color(0xFF34314D)
+    val NodeYellow = Color(0xFF48402D)
 
-    val NodeRed = Color(0xFF4A2A35)
+    // EDITOR COLORS
 
-    val NodeBlue = Color(0xFF1D3D52)
-
-    val NodeYellow = Color(0xFF4A3A1D)
-
-    // =====================================================
-    // ADDITIONAL UI COLORS
-    // =====================================================
-
-    val Selection = Color(0xFF1C5268)
-
-    val Canvas = Color(0xFF0D151E)
-
+    val Selection = Color(0xFF3A3150)
+    val Canvas = Color(0xFF131119)
     val Overlay = Color(0xB3000000)
 
     val White = Color(0xFFFFFFFF)
@@ -104,22 +76,22 @@ object StudioColors {
 private val ScriptFXDarkScheme = darkColorScheme(
 
     primary = StudioColors.Accent,
-    onPrimary = Color(0xFF06151C),
+    onPrimary = Color(0xFF1B1425),
 
     primaryContainer = StudioColors.AccentSoft,
-    onPrimaryContainer = Color(0xFFD8F3FC),
+    onPrimaryContainer = Color(0xFFE9DDF9),
 
-    secondary = Color(0xFF91AFC1),
-    onSecondary = Color(0xFF101B24),
+    secondary = Color(0xFFB5A7C9),
+    onSecondary = Color(0xFF211B29),
 
-    secondaryContainer = Color(0xFF263B49),
-    onSecondaryContainer = Color(0xFFD7E7F0),
+    secondaryContainer = Color(0xFF393145),
+    onSecondaryContainer = Color(0xFFE8DDF5),
 
-    tertiary = Color(0xFF78CDA7),
-    onTertiary = Color(0xFF082016),
+    tertiary = Color(0xFF9DCBB1),
+    onTertiary = Color(0xFF12251A),
 
-    tertiaryContainer = Color(0xFF1D4938),
-    onTertiaryContainer = Color(0xFFCEEFDC),
+    tertiaryContainer = Color(0xFF294638),
+    onTertiaryContainer = Color(0xFFD4EDDC),
 
     background = StudioColors.Background,
     onBackground = StudioColors.Text,
@@ -134,98 +106,100 @@ private val ScriptFXDarkScheme = darkColorScheme(
     outlineVariant = StudioColors.BorderSoft,
 
     error = StudioColors.Error,
-    onError = Color(0xFFFFFFFF),
+    onError = Color(0xFF2B1116),
 
-    errorContainer = Color(0xFF4A242B),
-    onErrorContainer = Color(0xFFFFDADF)
+    errorContainer = Color(0xFF482B34),
+    onErrorContainer = Color(0xFFFFDCE3)
 )
 
 // =========================================================
 // TYPOGRAPHY
 // =========================================================
 
-private val ScriptFXTypography = Typography().copy(
+private val DefaultTypography = Typography()
 
-    displayLarge = Typography().displayLarge.copy(
+private val ScriptFXTypography = DefaultTypography.copy(
+
+    displayLarge = DefaultTypography.displayLarge.copy(
         fontSize = 42.sp,
         lineHeight = 50.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-1.0).sp
     ),
 
-    displayMedium = Typography().displayMedium.copy(
+    displayMedium = DefaultTypography.displayMedium.copy(
         fontSize = 34.sp,
         lineHeight = 42.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.6).sp
     ),
 
-    headlineLarge = Typography().headlineLarge.copy(
+    headlineLarge = DefaultTypography.headlineLarge.copy(
         fontSize = 30.sp,
         lineHeight = 38.sp,
         fontWeight = FontWeight.Bold,
         letterSpacing = (-0.5).sp
     ),
 
-    headlineMedium = Typography().headlineMedium.copy(
+    headlineMedium = DefaultTypography.headlineMedium.copy(
         fontSize = 25.sp,
         lineHeight = 32.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.3).sp
     ),
 
-    headlineSmall = Typography().headlineSmall.copy(
+    headlineSmall = DefaultTypography.headlineSmall.copy(
         fontSize = 21.sp,
         lineHeight = 28.sp,
         fontWeight = FontWeight.SemiBold
     ),
 
-    titleLarge = Typography().titleLarge.copy(
+    titleLarge = DefaultTypography.titleLarge.copy(
         fontSize = 19.sp,
         lineHeight = 26.sp,
         fontWeight = FontWeight.SemiBold
     ),
 
-    titleMedium = Typography().titleMedium.copy(
+    titleMedium = DefaultTypography.titleMedium.copy(
         fontSize = 16.sp,
         lineHeight = 22.sp,
         fontWeight = FontWeight.SemiBold
     ),
 
-    titleSmall = Typography().titleSmall.copy(
+    titleSmall = DefaultTypography.titleSmall.copy(
         fontSize = 14.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.SemiBold
     ),
 
-    bodyLarge = Typography().bodyLarge.copy(
+    bodyLarge = DefaultTypography.bodyLarge.copy(
         fontSize = 15.sp,
         lineHeight = 23.sp
     ),
 
-    bodyMedium = Typography().bodyMedium.copy(
+    bodyMedium = DefaultTypography.bodyMedium.copy(
         fontSize = 13.sp,
         lineHeight = 20.sp
     ),
 
-    bodySmall = Typography().bodySmall.copy(
+    bodySmall = DefaultTypography.bodySmall.copy(
         fontSize = 12.sp,
         lineHeight = 17.sp
     ),
 
-    labelLarge = Typography().labelLarge.copy(
+    labelLarge = DefaultTypography.labelLarge.copy(
         fontSize = 13.sp,
         lineHeight = 18.sp,
         fontWeight = FontWeight.SemiBold
     ),
 
-    labelMedium = Typography().labelMedium.copy(
+    labelMedium = DefaultTypography.labelMedium.copy(
         fontSize = 12.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.Medium
     ),
 
-    labelSmall = Typography().labelSmall.copy(
+    labelSmall = DefaultTypography.labelSmall.copy(
         fontSize = 10.sp,
         lineHeight = 14.sp,
         fontWeight = FontWeight.Medium,
@@ -258,7 +232,6 @@ private val ScriptFXShapes = Shapes(
 fun ScriptFXStudioTheme(
     content: @Composable () -> Unit
 ) {
-
     MaterialTheme(
         colorScheme = ScriptFXDarkScheme,
         typography = ScriptFXTypography,
