@@ -21,6 +21,9 @@ import net.foxmediax.app.hud.HudElementType
 import net.foxmediax.app.hud.HudStore
 import java.io.File
 import java.util.Locale
+import net.foxmediax.app.hud.HudImageImportService
+import javax.swing.JFileChooser
+import javax.swing.filechooser.FileNameExtensionFilter
 
 @Composable
 fun HudPane(
@@ -516,6 +519,70 @@ fun HudPane(
     }
 
     // =====================================================
+// IMPORT PNG IMAGE
+// =====================================================
+
+    fun importSelectedImage() {
+        val selected = definition
+            ?.elements
+            ?.firstOrNull { it.id == selectedElementId }
+
+        if (selected == null || selected.type != HudElementType.IMAGE) {
+            setStatus(
+                "Сначала выбери элемент изображения.",
+                true
+            )
+            return
+        }
+
+        val chooser = JFileChooser().apply {
+            dialogTitle = "Выбери PNG-текстуру для HUD"
+            fileSelectionMode = JFileChooser.FILES_ONLY
+            isAcceptAllFileFilterUsed = false
+
+            addChoosableFileFilter(
+                FileNameExtensionFilter(
+                    "Изображения PNG (*.png)",
+                    "png"
+                )
+            )
+        }
+
+        if (
+            chooser.showOpenDialog(null) !=
+            JFileChooser.APPROVE_OPTION
+        ) {
+            return
+        }
+
+        val source = chooser.selectedFile ?: return
+
+        try {
+            val imported = HudImageImportService(
+                projectRoot
+            ).importPng(source)
+
+            updateSelectedElement { element ->
+                element.copy(
+                    imagePath = imported.relativePath
+                )
+            }
+
+            previewRevision++
+
+            setStatus(
+                "PNG импортирован: ${imported.relativePath} " +
+                        "(${imported.width} × ${imported.height})."
+            )
+        } catch (error: Exception) {
+            setStatus(
+                "Ошибка импорта PNG: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
     // DERIVED STATE
     // =====================================================
 
@@ -717,6 +784,14 @@ fun HudPane(
                             color = StudioColors.TextMuted,
                             style = MaterialTheme.typography.labelSmall
                         )
+                    }
+
+                    if (selectedElement?.type == HudElementType.IMAGE) {
+                        OutlinedButton(
+                            onClick = ::importSelectedImage
+                        ) {
+                            Text("Импорт PNG")
+                        }
                     }
 
                     Spacer(Modifier.weight(1f))
