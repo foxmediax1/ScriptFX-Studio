@@ -1017,6 +1017,7 @@ object ExportService {
                 // Не экспортируем внутренние файлы Studio.
                 if (
                     relativePath.startsWith(".git/") ||
+                    relativePath.startsWith(".studio/") ||
                     relativePath.endsWith(".tmp") ||
                     relativePath.endsWith("~") ||
                     relativePath == EXPORT_MANIFEST_FILE ||
