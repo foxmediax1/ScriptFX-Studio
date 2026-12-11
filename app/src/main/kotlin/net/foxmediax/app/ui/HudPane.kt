@@ -94,6 +94,10 @@ fun HudPane(
         mutableStateOf("")
     }
 
+    var previewRevision by remember(projectRoot) {
+        mutableIntStateOf(0)
+    }
+
     fun setStatus(
         message: String,
         error: Boolean = false
