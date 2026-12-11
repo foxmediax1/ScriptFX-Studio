@@ -569,17 +569,28 @@ fun HudCanvasPreview(
                 }
 
                 HudElementType.TEXT -> {
-                    drawText(
-                        textMeasurer = textMeasurer,
-                        text = element.text,
-                        topLeft = elementOrigin,
-                        style = TextStyle(
-                            color = Color(element.color),
-                            fontSize = (
-                                    element.fontSize * scale
-                                    ).coerceIn(6f, 44f).sp
+                    val textOrigin = elementOrigin
+
+                    if (
+                        textOrigin.x.isFinite() &&
+                        textOrigin.y.isFinite() &&
+                        textOrigin.x >= 0f &&
+                        textOrigin.x < size.width &&
+                        textOrigin.y >= 0f &&
+                        textOrigin.y < size.height
+                    ) {
+                        drawText(
+                            textMeasurer = textMeasurer,
+                            text = element.text,
+                            topLeft = textOrigin,
+                            style = TextStyle(
+                                color = Color(element.color),
+                                fontSize = (
+                                        element.fontSize * scale
+                                        ).coerceIn(6f, 44f).sp
+                            )
                         )
-                    )
+                    }
                 }
 
                 HudElementType.IMAGE -> {
@@ -617,19 +628,30 @@ fun HudCanvasPreview(
                             style = Stroke(1f)
                         )
 
-                        drawText(
-                            textMeasurer = textMeasurer,
-                            text = "PNG",
-                            topLeft = Offset(
-                                elementOrigin.x + 4f * scale,
-                                elementOrigin.y + 4f * scale
-                            ),
-                            style = TextStyle(
-                                color = Color.White,
-                                fontSize = (10f * scale)
-                                    .coerceIn(6f, 16f).sp
-                            )
+                        val labelOrigin = Offset(
+                            elementOrigin.x + 4f * scale,
+                            elementOrigin.y + 4f * scale
                         )
+
+                        if (
+                            labelOrigin.x.isFinite() &&
+                            labelOrigin.y.isFinite() &&
+                            labelOrigin.x >= 0f &&
+                            labelOrigin.x < size.width &&
+                            labelOrigin.y >= 0f &&
+                            labelOrigin.y < size.height
+                        ) {
+                            drawText(
+                                textMeasurer = textMeasurer,
+                                text = "PNG",
+                                topLeft = labelOrigin,
+                                style = TextStyle(
+                                    color = Color.White,
+                                    fontSize = (10f * scale)
+                                        .coerceIn(6f, 16f).sp
+                                )
+                            )
+                        }
                     }
                 }
             }
