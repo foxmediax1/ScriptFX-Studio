@@ -31,6 +31,7 @@ import java.io.File
 import java.util.Locale
 import javax.swing.JFileChooser
 import javax.swing.filechooser.FileNameExtensionFilter
+import net.foxmediax.app.hud.HudGroupTransformEditor
 
 @Composable
 fun HudPane(
@@ -106,6 +107,18 @@ fun HudPane(
 
     var groupNameDraft by remember {
         mutableStateOf("")
+    }
+
+    var groupMoveX by remember(projectRoot) {
+        mutableStateOf(16f)
+    }
+
+    var groupMoveY by remember(projectRoot) {
+        mutableStateOf(16f)
+    }
+
+    var groupAlignmentTargetKey by remember(projectRoot) {
+        mutableStateOf<String?>(null)
     }
 
     var status by remember(projectRoot) {
@@ -385,6 +398,205 @@ fun HudPane(
         } catch (error: Exception) {
             setStatus(
                 "Не удалось изменить состав группы: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
+    // GROUP TRANSFORM RESULT
+    // =====================================================
+
+    fun applyGroupTransform(
+        current: HudDefinition,
+        updated: HudDefinition,
+        successMessage: String,
+        unchangedMessage: String
+    ) {
+        if (updated === current) {
+            setStatus(unchangedMessage)
+            return
+        }
+
+        definition = updated
+        hasChanges = true
+
+        setStatus(successMessage)
+    }
+
+    // =====================================================
+    // MOVE SELECTED GROUP
+    // =====================================================
+
+    fun moveSelectedHudGroup(
+        deltaX: Float,
+        deltaY: Float
+    ) {
+        if (isNew) {
+            setStatus("Сначала сохрани HUD.", true)
+            return
+        }
+
+        val current = definition ?: return
+
+        val group = hudGroups.firstOrNull {
+            it.id == selectedGroupId
+        }
+
+        if (group == null) {
+            setStatus("Сначала выбери группу HUD.", true)
+            return
+        }
+
+        try {
+            val updated = HudGroupTransformEditor.move(
+                definition = current,
+                group = group,
+                deltaX = deltaX,
+                deltaY = deltaY
+            )
+
+            applyGroupTransform(
+                current = current,
+                updated = updated,
+                successMessage = "Группа '${group.name}' перемещена.",
+                unchangedMessage = "Положение группы не изменилось."
+            )
+        } catch (error: Exception) {
+            setStatus(
+                "Не удалось переместить группу: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
+    // ALIGN SELECTED GROUP
+    // =====================================================
+
+    fun alignSelectedHudGroup(
+        targetKey: String,
+        alignment: HudElementAlignment
+    ) {
+        if (isNew) {
+            setStatus("Сначала сохрани HUD.", true)
+            return
+        }
+
+        val current = definition ?: return
+
+        val group = hudGroups.firstOrNull {
+            it.id == selectedGroupId
+        }
+
+        if (group == null) {
+            setStatus("Сначала выбери группу HUD.", true)
+            return
+        }
+
+        val separatorIndex = targetKey.indexOf(':')
+
+        if (
+            separatorIndex <= 0 ||
+            separatorIndex == targetKey.lastIndex
+        ) {
+            setStatus("Некорректная цель выравнивания.", true)
+            return
+        }
+
+        val targetType = targetKey.substring(
+            0,
+            separatorIndex
+        )
+
+        val targetId = targetKey.substring(
+            separatorIndex + 1
+        )
+
+        try {
+            val updated = when (targetType) {
+                "element" -> {
+                    HudGroupTransformEditor.alignToElement(
+                        definition = current,
+                        group = group,
+                        referenceElementId = targetId,
+                        alignment = alignment
+                    )
+                }
+
+                "group" -> {
+                    val referenceGroup = hudGroups.firstOrNull {
+                        it.id == targetId
+                    } ?: throw IllegalArgumentException(
+                        "Опорная группа '$targetId' не найдена."
+                    )
+
+                    HudGroupTransformEditor.alignToGroup(
+                        definition = current,
+                        group = group,
+                        referenceGroup = referenceGroup,
+                        alignment = alignment
+                    )
+                }
+
+                else -> throw IllegalArgumentException(
+                    "Неизвестный тип цели выравнивания."
+                )
+            }
+
+            applyGroupTransform(
+                current = current,
+                updated = updated,
+                successMessage = "Группа '${group.name}' выровнена.",
+                unchangedMessage = "Положение группы не изменилось."
+            )
+        } catch (error: Exception) {
+            setStatus(
+                "Не удалось выровнять группу: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
+    // SCALE SELECTED GROUP
+    // =====================================================
+
+    fun scaleSelectedHudGroup(
+        factor: Float
+    ) {
+        if (isNew) {
+            setStatus("Сначала сохрани HUD.", true)
+            return
+        }
+
+        val current = definition ?: return
+
+        val group = hudGroups.firstOrNull {
+            it.id == selectedGroupId
+        }
+
+        if (group == null) {
+            setStatus("Сначала выбери группу HUD.", true)
+            return
+        }
+
+        try {
+            val updated = HudGroupTransformEditor.scale(
+                definition = current,
+                group = group,
+                factor = factor
+            )
+
+            applyGroupTransform(
+                current = current,
+                updated = updated,
+                successMessage = "Масштаб группы '${group.name}' изменён.",
+                unchangedMessage = "Масштаб группы не изменился."
+            )
+        } catch (error: Exception) {
+            setStatus(
+                "Не удалось масштабировать группу: ${error.message}",
                 true
             )
         }
@@ -1748,6 +1960,32 @@ fun HudPane(
                         onRenameGroup = ::openRenameGroupDialog,
                         onDeleteGroup = ::deleteSelectedHudGroup,
                         onToggleMember = ::toggleHudGroupMember
+                    )
+
+                    HorizontalDivider(
+                        color = StudioColors.Border
+                    )
+
+                    HudGroupTransformInspector(
+                        groups = hudGroups,
+                        elements = current.elements,
+                        selectedGroupId = selectedGroupId,
+                        canEdit = !isNew,
+                        moveX = groupMoveX,
+                        moveY = groupMoveY,
+                        alignmentTargetKey = groupAlignmentTargetKey,
+                        onMoveXChange = { value ->
+                            groupMoveX = value
+                        },
+                        onMoveYChange = { value ->
+                            groupMoveY = value
+                        },
+                        onMove = ::moveSelectedHudGroup,
+                        onAlignmentTargetChange = { key ->
+                            groupAlignmentTargetKey = key
+                        },
+                        onAlign = ::alignSelectedHudGroup,
+                        onScale = ::scaleSelectedHudGroup
                     )
 
                     // VALIDATION
