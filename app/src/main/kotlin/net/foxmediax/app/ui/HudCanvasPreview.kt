@@ -31,6 +31,7 @@ import org.jetbrains.skia.Image
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import androidx.compose.foundation.layout.fillMaxSize
 
 private const val HUD_CANVAS_SCREEN_WIDTH = 640f
 private const val HUD_CANVAS_SCREEN_HEIGHT = 360f
@@ -362,6 +363,7 @@ fun HudCanvasPreview(
 
     Canvas(
         modifier = Modifier
+            .fillMaxSize()
             .pointerInput(definition.id) {
                 detectTapGestures { pointer ->
                     val current = latestDefinition
