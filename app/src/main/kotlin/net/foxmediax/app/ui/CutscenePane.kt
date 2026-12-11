@@ -1493,7 +1493,6 @@ private fun CutsceneStepInspector(
                 style = MaterialTheme.typography.bodySmall
             )
         }
-        CutsceneStepKind.CAMERA_FOV -> Unit
     }
 }
 
