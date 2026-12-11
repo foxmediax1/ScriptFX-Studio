@@ -149,6 +149,12 @@ fun ProjectWorkspace(
                     )
                 }
 
+                WorkspaceTab.TRIGGERS -> {
+                    TriggerPane(
+                        projectRoot = projectRoot
+                    )
+                }
+
                 WorkspaceTab.SETTINGS -> {
                     SettingsPane(
                         projectRoot = projectRoot,
