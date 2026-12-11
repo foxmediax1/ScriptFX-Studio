@@ -18,25 +18,11 @@ class CutsceneScriptGeneratorTest {
             definition
         )
 
-        assertTrue(
-            script.contains("cutscene_start player")
-        )
-
-        assertTrue(
-            script.contains("cutscene_end")
-        )
-
-        assertTrue(
-            script.contains("player_lock true")
-        )
-
-        assertTrue(
-            script.contains("hud_hide true")
-        )
-
-        assertTrue(
-            script.contains("letterbox true")
-        )
+        assertTrue(script.contains("cutscene_start player"))
+        assertTrue(script.contains("cutscene_end"))
+        assertTrue(script.contains("player_lock true"))
+        assertTrue(script.contains("hud_hide true"))
+        assertTrue(script.contains("letterbox true"))
     }
 
     @Test
@@ -47,9 +33,7 @@ class CutsceneScriptGeneratorTest {
             targetMode = CutsceneTargetMode.ALL
         )
 
-        val script = CutsceneScriptGenerator.generate(
-            definition
-        )
+        val script = CutsceneScriptGenerator.generate(definition)
 
         assertTrue(
             script.contains("cutscene_start all")
@@ -76,9 +60,7 @@ class CutsceneScriptGeneratorTest {
             steps = listOf(step)
         )
 
-        val script = CutsceneScriptGenerator.generate(
-            definition
-        )
+        val script = CutsceneScriptGenerator.generate(definition)
 
         assertTrue(
             script.contains(
@@ -107,9 +89,7 @@ class CutsceneScriptGeneratorTest {
             steps = listOf(step)
         )
 
-        val script = CutsceneScriptGenerator.generate(
-            definition
-        )
+        val script = CutsceneScriptGenerator.generate(definition)
 
         assertTrue(
             script.contains(
@@ -136,20 +116,14 @@ class CutsceneScriptGeneratorTest {
             steps = listOf(step)
         )
 
-        val script = CutsceneScriptGenerator.generate(
-            definition
+        val script = CutsceneScriptGenerator.generate(definition)
+
+        assertTrue(
+            script.contains("camera_lookat 10.0 64.0 20.0")
         )
 
         assertTrue(
-            script.contains(
-                "camera_lookat 10.0 64.0 20.0"
-            )
-        )
-
-        assertTrue(
-            !script.contains(
-                "camera_lookat 10.0 64.0 20.0 0.tick"
-            )
+            !script.contains("camera_lookat 10.0 64.0 20.0 0.tick")
         )
     }
 
@@ -169,9 +143,7 @@ class CutsceneScriptGeneratorTest {
             steps = listOf(step)
         )
 
-        val script = CutsceneScriptGenerator.generate(
-            definition
-        )
+        val script = CutsceneScriptGenerator.generate(definition)
 
         assertTrue(
             script.contains("camera_fov 45.0 60.tick")
@@ -179,7 +151,7 @@ class CutsceneScriptGeneratorTest {
     }
 
     @Test
-    fun `big text escapes quotes`() {
+    fun `big text escapes quotes and waits for duration`() {
         val step = CutsceneStep.create(
             "text_1",
             CutsceneStepKind.BIG_TEXT
@@ -194,14 +166,102 @@ class CutsceneScriptGeneratorTest {
             steps = listOf(step)
         )
 
-        val script = CutsceneScriptGenerator.generate(
-            definition
+        val script = CutsceneScriptGenerator.generate(definition)
+
+        val textIndex = script.indexOf(
+            """cameraBIGText "Привет \"мир\"" 60.tick"""
+        )
+
+        val waitIndex = script.indexOf(
+            "ticktime 60.tick"
+        )
+
+        assertTrue(textIndex >= 0)
+        assertTrue(waitIndex > textIndex)
+    }
+
+    @Test
+    fun `small text waits for duration`() {
+        val step = CutsceneStep.create(
+            "small_text_1",
+            CutsceneStepKind.SMALL_TEXT
+        ).copy(
+            text = "Подсказка",
+            durationTicks = 80
+        )
+
+        val definition = CutsceneDefinition.create(
+            "intro"
+        ).copy(
+            steps = listOf(step)
+        )
+
+        val script = CutsceneScriptGenerator.generate(definition)
+
+        val textIndex = script.indexOf(
+            """cameraSMALLText "Подсказка" 80.tick"""
+        )
+
+        val waitIndex = script.indexOf(
+            "ticktime 80.tick"
+        )
+
+        assertTrue(textIndex >= 0)
+        assertTrue(waitIndex > textIndex)
+    }
+
+    @Test
+    fun `fade in waits for duration`() {
+        val step = CutsceneStep.create(
+            "fade_in_1",
+            CutsceneStepKind.FADE_IN
+        ).copy(
+            durationTicks = 30
+        )
+
+        val definition = CutsceneDefinition.create(
+            "intro"
+        ).copy(
+            steps = listOf(step)
+        )
+
+        val script = CutsceneScriptGenerator.generate(definition)
+
+        val fadeIndex = script.indexOf(
+            "cameraINEffect 30.tick"
+        )
+
+        val waitIndex = script.indexOf(
+            "ticktime 30.tick"
+        )
+
+        assertTrue(fadeIndex >= 0)
+        assertTrue(waitIndex > fadeIndex)
+    }
+
+    @Test
+    fun `zero duration fade in does not add wait`() {
+        val step = CutsceneStep.create(
+            "fade_in_1",
+            CutsceneStepKind.FADE_IN
+        ).copy(
+            durationTicks = 0
+        )
+
+        val definition = CutsceneDefinition.create(
+            "intro"
+        ).copy(
+            steps = listOf(step)
+        )
+
+        val script = CutsceneScriptGenerator.generate(definition)
+
+        assertTrue(
+            script.contains("cameraINEffect 0.tick")
         )
 
         assertTrue(
-            script.contains(
-                """cameraBIGText "Привет \"мир\"" 60.tick"""
-            )
+            !script.contains("ticktime 0.tick")
         )
     }
 
@@ -223,9 +283,7 @@ class CutsceneScriptGeneratorTest {
             steps = listOf(first, second)
         )
 
-        val script = CutsceneScriptGenerator.generate(
-            definition
-        )
+        val script = CutsceneScriptGenerator.generate(definition)
 
         val fadeIndex = script.indexOf("cameraINEffect")
         val moveIndex = script.indexOf("camera_move")
