@@ -13,7 +13,6 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import java.util.UUID
 
 class HudGroupStore(
     private val dataRoot: File = ProjectService().studioDataRoot()
@@ -64,10 +63,25 @@ class HudGroupStore(
             createDirectory = false
         ) ?: return emptyList()
 
+        val filePath = file.toPath()
+
+        // Отсутствие файла означает отсутствие сохранённых групп.
+        // NOFOLLOW_LINKS позволяет отдельно обнаружить даже
+        // символическую ссылку, ведущую на отсутствующий объект.
+        if (!Files.exists(
+                filePath,
+                LinkOption.NOFOLLOW_LINKS
+            )
+        ) {
+            return emptyList()
+        }
+
+        // Символические ссылки запрещены.
         rejectSymbolicLink(file)
 
+        // Существующий объект должен быть обычным файлом.
         if (!Files.isRegularFile(
-                file.toPath(),
+                filePath,
                 LinkOption.NOFOLLOW_LINKS
             )
         ) {
@@ -76,7 +90,7 @@ class HudGroupStore(
             )
         }
 
-        if (file.length() > MAX_FILE_SIZE) {
+        if (Files.size(filePath) > MAX_FILE_SIZE) {
             throw IOException(
                 "Файл групп HUD превышает допустимый размер."
             )
@@ -93,7 +107,10 @@ class HudGroupStore(
             )
         }
 
-        if (record.format != FORMAT || record.version != VERSION) {
+        if (
+            record.format != FORMAT ||
+            record.version != VERSION
+        ) {
             throw IOException(
                 "Неподдерживаемый формат метаданных групп HUD."
             )
@@ -111,7 +128,9 @@ class HudGroupStore(
             )
         }
 
-        val issues = HudGroupEditor.validationIssues(record.groups)
+        val issues = HudGroupEditor.validationIssues(
+            record.groups
+        )
 
         if (issues.isNotEmpty()) {
             throw IOException(
@@ -153,7 +172,9 @@ class HudGroupStore(
 
         val unknownElements = groups
             .flatMap { it.elementIds }
-            .filterNot { it in availableElementIds }
+            .filterNot {
+                it in availableElementIds
+            }
             .distinct()
 
         require(unknownElements.isEmpty()) {
@@ -161,6 +182,7 @@ class HudGroupStore(
                     unknownElements.joinToString(", ")
         }
 
+        // Пустой список групп означает удаление метаданных.
         if (groups.isEmpty()) {
             delete(root, hudId)
             return
@@ -187,10 +209,11 @@ class HudGroupStore(
 
         val content = json.encodeToString(record)
 
-        if (
-            content.toByteArray(StandardCharsets.UTF_8).size >
-            MAX_FILE_SIZE
-        ) {
+        val contentSize = content
+            .toByteArray(StandardCharsets.UTF_8)
+            .size
+
+        if (contentSize > MAX_FILE_SIZE) {
             throw IOException(
                 "Метаданные групп HUD превышают допустимый размер."
             )
@@ -221,14 +244,20 @@ class HudGroupStore(
             createDirectory = false
         ) ?: return false
 
+        val filePath = file.toPath()
+
         rejectSymbolicLink(file)
 
-        if (!file.exists()) {
+        if (!Files.exists(
+                filePath,
+                LinkOption.NOFOLLOW_LINKS
+            )
+        ) {
             return false
         }
 
         if (!Files.isRegularFile(
-                file.toPath(),
+                filePath,
                 LinkOption.NOFOLLOW_LINKS
             )
         ) {
@@ -237,7 +266,7 @@ class HudGroupStore(
             )
         }
 
-        return Files.deleteIfExists(file.toPath())
+        return Files.deleteIfExists(filePath)
     }
 
     // =====================================================
@@ -247,7 +276,9 @@ class HudGroupStore(
     private fun resolveProjectRoot(
         projectRoot: File
     ): File {
-        val absolute = projectRoot.absoluteFile.toPath().normalize()
+        val absolute = projectRoot.absoluteFile
+            .toPath()
+            .normalize()
 
         rejectSymbolicLink(absolute.toFile())
 
@@ -271,10 +302,13 @@ class HudGroupStore(
         hudId: String,
         createDirectory: Boolean
     ): File? {
-        val rawDataRoot = dataRoot.absoluteFile.toPath().normalize()
+        val rawDataRoot = dataRoot.absoluteFile
+            .toPath()
+            .normalize()
 
         rejectSymbolicLink(rawDataRoot.toFile())
 
+        // AppData может ещё не существовать.
         if (!Files.exists(
                 rawDataRoot,
                 LinkOption.NOFOLLOW_LINKS
@@ -296,7 +330,9 @@ class HudGroupStore(
             )
         }
 
-        val canonicalDataRoot = rawDataRoot.toFile().canonicalFile
+        val canonicalDataRoot = rawDataRoot
+            .toFile()
+            .canonicalFile
 
         val directory = File(
             canonicalDataRoot,
@@ -310,7 +346,10 @@ class HudGroupStore(
                 return null
             }
 
-            if (!directory.mkdir() && !directory.isDirectory) {
+            if (
+                !directory.mkdir() &&
+                !directory.isDirectory
+            ) {
                 throw IOException(
                     "Не удалось создать каталог групп HUD."
                 )
@@ -325,7 +364,10 @@ class HudGroupStore(
             )
         }
 
-        val directoryPath = directory.canonicalFile.toPath()
+        val directoryPath = directory
+            .canonicalFile
+            .toPath()
+
         val dataRootPath = canonicalDataRoot.toPath()
 
         if (!directoryPath.startsWith(dataRootPath)) {
@@ -334,6 +376,7 @@ class HudGroupStore(
             )
         }
 
+        // Каждый проект и каждый HUD имеют отдельный файл.
         val fileName = sha256(
             "${projectRoot.path}\n$hudId"
         ) + ".json"
@@ -345,7 +388,9 @@ class HudGroupStore(
 
         rejectSymbolicLink(file)
 
-        val filePath = file.absoluteFile.toPath().normalize()
+        val filePath = file.absoluteFile
+            .toPath()
+            .normalize()
 
         if (!filePath.startsWith(directoryPath)) {
             throw SecurityException(
