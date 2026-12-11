@@ -155,6 +155,12 @@ fun ProjectWorkspace(
                     )
                 }
 
+                WorkspaceTab.CUTSCENES -> {
+                    CutscenePane(
+                        projectRoot = projectRoot
+                    )
+                }
+
                 WorkspaceTab.SETTINGS -> {
                     SettingsPane(
                         projectRoot = projectRoot,
