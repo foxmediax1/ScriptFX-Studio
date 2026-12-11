@@ -215,7 +215,9 @@ fun HudCanvasPreview(
     imageRevision: Int,
     selectedElementId: String?,
     onSelectElement: (String?) -> Unit,
-    onMoveElement: (String, Float, Float) -> Unit
+    onMoveElement: (String, Float, Float) -> Unit,
+    showSnapGrid: Boolean = false,
+    snapGridSize: Int = 8
 ) {
     val textMeasurer = rememberTextMeasurer()
 
@@ -518,6 +520,47 @@ fun HudCanvasPreview(
             )
 
             gridY += 32f
+        }
+
+        // Дополнительная сетка для точного позиционирования.
+        if (showSnapGrid) {
+            val step = snapGridSize.coerceIn(1, 256).toFloat()
+
+            var snapX = step
+
+            while (snapX < HUD_CANVAS_SCREEN_WIDTH) {
+                val x = screenLeft + snapX * scale
+
+                drawLine(
+                    color = Color(0x223A4660),
+                    start = Offset(x, screenTop),
+                    end = Offset(
+                        x,
+                        screenTop + screenHeight
+                    ),
+                    strokeWidth = 0.5f
+                )
+
+                snapX += step
+            }
+
+            var snapY = step
+
+            while (snapY < HUD_CANVAS_SCREEN_HEIGHT) {
+                val y = screenTop + snapY * scale
+
+                drawLine(
+                    color = Color(0x223A4660),
+                    start = Offset(screenLeft, y),
+                    end = Offset(
+                        screenLeft + screenWidth,
+                        y
+                    ),
+                    strokeWidth = 0.5f
+                )
+
+                snapY += step
+            }
         }
 
         drawRect(
