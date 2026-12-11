@@ -1,452 +1,522 @@
 package net.foxmediax.app.hud
 
-data class HudGroupBounds(
-    val left: Float,
-    val top: Float,
-    val right: Float,
-    val bottom: Float
-) {
-    val width: Float
-        get() = right - left
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertSame
 
-    val height: Float
-        get() = bottom - top
+class HudGroupTransformEditorTest {
 
-    val centerX: Float
-        get() = (left + right) / 2f
+    private fun element(
+        id: String,
+        x: Float,
+        y: Float,
+        width: Float = 20f,
+        height: Float = 10f,
+        type: HudElementType = HudElementType.RECT,
+        fontSize: Float = 12f
+    ) = HudElement(
+        id = id,
+        type = type,
+        x = x,
+        y = y,
+        w = width,
+        h = height,
+        text = if (type == HudElementType.TEXT) "Text" else "",
+        fontSize = fontSize
+    )
 
-    val centerY: Float
-        get() = (top + bottom) / 2f
-}
+    private fun definition(
+        vararg elements: HudElement
+    ) = HudDefinition.create("test").copy(
+        elements = elements.toList()
+    )
 
-object HudGroupTransformEditor {
+    private fun group(
+        id: String = "group_1",
+        vararg elementIds: String
+    ) = HudGroup(
+        id = id,
+        name = id,
+        elementIds = elementIds.toList()
+    )
 
-    const val MIN_SCALE_FACTOR = 0.1f
-    const val MAX_SCALE_FACTOR = 10f
+    @Test
+    fun `move translates all group members by the same delta`() {
+        val first = element("first", 10f, 20f)
+        val second = element(
+            "second",
+            40f,
+            50f,
+            type = HudElementType.TEXT
+        )
+        val outside = element("outside", 100f, 120f)
 
-    /**
-     * Возвращает общие границы группы.
-     * Для пустой группы возвращает null.
-     */
-    fun bounds(
-        definition: HudDefinition,
-        group: HudGroup
-    ): HudGroupBounds? {
-        val members = resolveMembers(
-            definition = definition,
-            group = group,
-            allowEmpty = true
+        val source = definition(first, second, outside)
+
+        val result = HudGroupTransformEditor.move(
+            definition = source,
+            group = group("group_1", "first", "second"),
+            deltaX = 5f,
+            deltaY = -10f
         )
 
-        if (members.isEmpty()) {
-            return null
-        }
-
-        return calculateBounds(members)
+        assertEquals(first.copy(x = 15f, y = 10f), result.elements[0])
+        assertEquals(second.copy(x = 45f, y = 40f), result.elements[1])
+        assertEquals(outside, result.elements[2])
     }
 
-    /**
-     * Перемещает все элементы группы на одинаковое расстояние.
-     * Взаимные позиции и размеры элементов сохраняются.
-     *
-     * При выходе за допустимые координаты отклоняет
-     * операцию целиком.
-     */
-    fun move(
-        definition: HudDefinition,
-        group: HudGroup,
-        deltaX: Float,
-        deltaY: Float
-    ): HudDefinition {
-        require(deltaX.isFinite() && deltaY.isFinite()) {
-            "Смещение группы должно быть конечным числом."
-        }
-
-        val members = resolveMembers(
-            definition = definition,
-            group = group
+    @Test
+    fun `move preserves sizes and element properties`() {
+        val image = element(
+            id = "image",
+            x = 20f,
+            y = 30f,
+            width = 64f,
+            height = 48f,
+            type = HudElementType.IMAGE
+        ).copy(
+            imagePath = "textures/logo.png",
+            visible = false
         )
 
-        if (deltaX == 0f && deltaY == 0f) {
-            return definition
+        val source = definition(image)
+
+        val result = HudGroupTransformEditor.move(
+            definition = source,
+            group = group("group_1", "image"),
+            deltaX = 12f,
+            deltaY = 8f
+        )
+
+        assertEquals(
+            image.copy(x = 32f, y = 38f),
+            result.elements.single()
+        )
+    }
+
+    @Test
+    fun `move rejects coordinates outside allowed range`() {
+        val source = definition(
+            element(
+                id = "edge",
+                x = HudDefinition.MAX_POSITION - 5f,
+                y = 20f
+            )
+        )
+
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.move(
+                definition = source,
+                group = group("group_1", "edge"),
+                deltaX = 10f,
+                deltaY = 0f
+            )
         }
+    }
 
-        val updated = members.map { element ->
-            val x = element.x + deltaX
-            val y = element.y + deltaY
+    @Test
+    fun `move rejects non finite delta`() {
+        val source = definition(element("first", 10f, 10f))
 
-            validatePosition(x, "X")
-            validatePosition(y, "Y")
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.move(
+                definition = source,
+                group = group("group_1", "first"),
+                deltaX = Float.NaN,
+                deltaY = 0f
+            )
+        }
+    }
 
-            element.copy(
-                x = x,
-                y = y
+    @Test
+    fun `move rejects missing group member`() {
+        val source = definition(element("first", 10f, 10f))
+
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.move(
+                definition = source,
+                group = group("group_1", "first", "missing"),
+                deltaX = 5f,
+                deltaY = 5f
+            )
+        }
+    }
+
+    @Test
+    fun `move rejects empty group`() {
+        val source = definition(element("first", 10f, 10f))
+
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.move(
+                definition = source,
+                group = group("group_1"),
+                deltaX = 5f,
+                deltaY = 5f
+            )
+        }
+    }
+
+    @Test
+    fun `bounds returns combined group rectangle`() {
+        val source = definition(
+            element("first", 10f, 20f, 20f, 10f),
+            element("second", 50f, 60f, 30f, 40f)
+        )
+
+        val result = HudGroupTransformEditor.bounds(
+            definition = source,
+            group = group("group_1", "first", "second")
+        )
+
+        assertEquals(
+            HudGroupBounds(
+                left = 10f,
+                top = 20f,
+                right = 80f,
+                bottom = 100f
+            ),
+            result
+        )
+    }
+
+    @Test
+    fun `bounds returns null for empty group`() {
+        val source = definition(element("first", 10f, 10f))
+
+        val result = HudGroupTransformEditor.bounds(
+            definition = source,
+            group = group("group_1")
+        )
+
+        assertNull(result)
+    }
+
+    @Test
+    fun `align to element aligns left edges`() {
+        val member = element("member", 10f, 20f)
+        val reference = element(
+            "reference",
+            100f,
+            200f,
+            50f,
+            40f
+        )
+
+        val source = definition(member, reference)
+
+        val result = HudGroupTransformEditor.alignToElement(
+            definition = source,
+            group = group("group_1", "member"),
+            referenceElementId = "reference",
+            alignment = HudElementAlignment.LEFT
+        )
+
+        assertEquals(100f, result.elements[0].x)
+        assertEquals(20f, result.elements[0].y)
+        assertEquals(20f, result.elements[0].w)
+        assertEquals(10f, result.elements[0].h)
+    }
+
+    @Test
+    fun `align to element aligns group center`() {
+        val first = element("first", 10f, 20f, 20f, 10f)
+        val second = element("second", 40f, 20f, 20f, 10f)
+        val reference = element("reference", 100f, 100f, 100f, 60f)
+
+        val source = definition(first, second, reference)
+
+        val result = HudGroupTransformEditor.alignToElement(
+            definition = source,
+            group = group("group_1", "first", "second"),
+            referenceElementId = "reference",
+            alignment = HudElementAlignment.CENTER_X
+        )
+
+        val newBounds = HudGroupTransformEditor.bounds(
+            definition = result,
+            group = group("group_1", "first", "second")
+        )!!
+
+        assertEquals(150f, newBounds.centerX)
+    }
+
+    @Test
+    fun `align to element aligns right edge`() {
+        val member = element("member", 10f, 20f, 20f, 10f)
+        val reference = element("reference", 100f, 30f, 50f, 40f)
+
+        val source = definition(member, reference)
+
+        val result = HudGroupTransformEditor.alignToElement(
+            definition = source,
+            group = group("group_1", "member"),
+            referenceElementId = "reference",
+            alignment = HudElementAlignment.RIGHT
+        )
+
+        assertEquals(
+            reference.x + reference.w,
+            result.elements[0].x + result.elements[0].w
+        )
+    }
+
+    @Test
+    fun `align to element aligns bottom edge`() {
+        val member = element("member", 10f, 20f, 20f, 10f)
+        val reference = element("reference", 100f, 100f, 50f, 40f)
+
+        val source = definition(member, reference)
+
+        val result = HudGroupTransformEditor.alignToElement(
+            definition = source,
+            group = group("group_1", "member"),
+            referenceElementId = "reference",
+            alignment = HudElementAlignment.BOTTOM
+        )
+
+        assertEquals(
+            reference.y + reference.h,
+            result.elements[0].y + result.elements[0].h
+        )
+    }
+
+    @Test
+    fun `align rejects reference inside selected group`() {
+        val source = definition(
+            element("first", 10f, 10f),
+            element("second", 40f, 40f)
+        )
+
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.alignToElement(
+                definition = source,
+                group = group("group_1", "first", "second"),
+                referenceElementId = "second",
+                alignment = HudElementAlignment.LEFT
+            )
+        }
+    }
+
+    @Test
+    fun `align rejects unknown reference element`() {
+        val source = definition(element("first", 10f, 10f))
+
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.alignToElement(
+                definition = source,
+                group = group("group_1", "first"),
+                referenceElementId = "missing",
+                alignment = HudElementAlignment.LEFT
+            )
+        }
+    }
+
+    @Test
+    fun `align to another group matches group centers`() {
+        val source = definition(
+            element("first", 0f, 0f, 10f, 10f),
+            element("second", 20f, 0f, 10f, 10f),
+            element("reference_a", 100f, 50f, 20f, 20f),
+            element("reference_b", 130f, 50f, 10f, 20f)
+        )
+
+        val result = HudGroupTransformEditor.alignToGroup(
+            definition = source,
+            group = group("group_1", "first", "second"),
+            referenceGroup = group("group_2", "reference_a", "reference_b"),
+            alignment = HudElementAlignment.CENTER_X
+        )
+
+        val selectedBounds = HudGroupTransformEditor.bounds(
+            result,
+            group("group_1", "first", "second")
+        )!!
+
+        val referenceBounds = HudGroupTransformEditor.bounds(
+            result,
+            group("group_2", "reference_a", "reference_b")
+        )!!
+
+        assertEquals(referenceBounds.centerX, selectedBounds.centerX)
+    }
+
+    @Test
+    fun `align rejects same group`() {
+        val source = definition(element("first", 10f, 10f))
+        val selected = group("group_1", "first")
+
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.alignToGroup(
+                definition = source,
+                group = selected,
+                referenceGroup = selected,
+                alignment = HudElementAlignment.LEFT
+            )
+        }
+    }
+
+    @Test
+    fun `align rejects groups with common members`() {
+        val source = definition(
+            element("first", 10f, 10f),
+            element("second", 20f, 20f)
+        )
+
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.alignToGroup(
+                definition = source,
+                group = group("group_1", "first"),
+                referenceGroup = group("group_2", "first", "second"),
+                alignment = HudElementAlignment.LEFT
+            )
+        }
+    }
+
+    @Test
+    fun `scale preserves group center and proportions`() {
+        val first = element("first", 10f, 20f, 20f, 10f)
+
+        val second = element(
+            "second",
+            40f,
+            20f,
+            20f,
+            10f,
+            type = HudElementType.TEXT,
+            fontSize = 10f
+        )
+
+        val source = definition(first, second)
+
+        val selectedGroup = group("group_1", "first", "second")
+
+        val result = HudGroupTransformEditor.scale(
+            definition = source,
+            group = selectedGroup,
+            factor = 2f
+        )
+
+        assertEquals(
+            first.copy(
+                x = -15f,
+                y = 15f,
+                w = 40f,
+                h = 20f
+            ),
+            result.elements[0]
+        )
+
+        assertEquals(
+            second.copy(
+                x = 45f,
+                y = 15f,
+                w = 40f,
+                h = 20f,
+                fontSize = 20f
+            ),
+            result.elements[1]
+        )
+
+        val before = HudGroupTransformEditor.bounds(
+            source,
+            selectedGroup
+        )!!
+
+        val after = HudGroupTransformEditor.bounds(
+            result,
+            selectedGroup
+        )!!
+
+        assertEquals(before.centerX, after.centerX)
+        assertEquals(before.centerY, after.centerY)
+    }
+
+    @Test
+    fun `scale does not modify elements outside group`() {
+        val member = element("member", 10f, 10f, 20f, 20f)
+        val outside = element("outside", 100f, 100f, 30f, 30f)
+
+        val source = definition(member, outside)
+
+        val result = HudGroupTransformEditor.scale(
+            definition = source,
+            group = group("group_1", "member"),
+            factor = 2f
+        )
+
+        assertEquals(outside, result.elements[1])
+    }
+
+    @Test
+    fun `scale rejects factor outside allowed range`() {
+        val source = definition(element("first", 10f, 10f))
+
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.scale(
+                definition = source,
+                group = group("group_1", "first"),
+                factor = 0f
             )
         }
 
-        return replaceElements(
-            definition = definition,
-            updatedElements = updated
-        )
-    }
-
-    /**
-     * Выравнивает группу относительно отдельного элемента.
-     * Меняется только положение группы, размеры участников
-     * и их взаимное расположение остаются прежними.
-     */
-    fun alignToElement(
-        definition: HudDefinition,
-        group: HudGroup,
-        referenceElementId: String,
-        alignment: HudElementAlignment
-    ): HudDefinition {
-        val members = resolveMembers(
-            definition = definition,
-            group = group
-        )
-
-        val reference = definition.elements.firstOrNull {
-            it.id == referenceElementId
-        } ?: throw IllegalArgumentException(
-            "Опорный элемент '$referenceElementId' не найден."
-        )
-
-        require(reference.id !in group.elementIds) {
-            "Нельзя выравнивать группу относительно её собственного элемента."
-        }
-
-        validateElementGeometry(reference)
-
-        val sourceBounds = calculateBounds(members)
-        val referenceBounds = boundsOf(reference)
-
-        val (deltaX, deltaY) = alignmentDelta(
-            source = sourceBounds,
-            target = referenceBounds,
-            alignment = alignment
-        )
-
-        return move(
-            definition = definition,
-            group = group,
-            deltaX = deltaX,
-            deltaY = deltaY
-        )
-    }
-
-    /**
-     * Выравнивает одну группу относительно другой.
-     * Группы не должны быть одинаковыми или иметь общих участников.
-     */
-    fun alignToGroup(
-        definition: HudDefinition,
-        group: HudGroup,
-        referenceGroup: HudGroup,
-        alignment: HudElementAlignment
-    ): HudDefinition {
-        require(group.id != referenceGroup.id) {
-            "Нельзя выравнивать группу относительно самой себя."
-        }
-
-        require(
-            group.elementIds.none {
-                it in referenceGroup.elementIds
-            }
-        ) {
-            "Группы не должны содержать общие элементы."
-        }
-
-        val members = resolveMembers(
-            definition = definition,
-            group = group
-        )
-
-        val referenceMembers = resolveMembers(
-            definition = definition,
-            group = referenceGroup
-        )
-
-        val sourceBounds = calculateBounds(members)
-        val referenceBounds = calculateBounds(referenceMembers)
-
-        val (deltaX, deltaY) = alignmentDelta(
-            source = sourceBounds,
-            target = referenceBounds,
-            alignment = alignment
-        )
-
-        return move(
-            definition = definition,
-            group = group,
-            deltaX = deltaX,
-            deltaY = deltaY
-        )
-    }
-
-    /**
-     * Масштабирует группу относительно её центра.
-     *
-     * Масштабируются:
-     * - координаты всех элементов;
-     * - ширина и высота всех элементов;
-     * - размер шрифта текстовых элементов.
-     *
-     * Если хотя бы один элемент выйдет за допустимые пределы,
-     * операция будет отклонена целиком.
-     */
-    fun scale(
-        definition: HudDefinition,
-        group: HudGroup,
-        factor: Float
-    ): HudDefinition {
-        require(
-            factor.isFinite() &&
-                    factor in MIN_SCALE_FACTOR..MAX_SCALE_FACTOR
-        ) {
-            "Масштаб должен находиться в диапазоне " +
-                    "$MIN_SCALE_FACTOR..$MAX_SCALE_FACTOR."
-        }
-
-        val members = resolveMembers(
-            definition = definition,
-            group = group
-        )
-
-        if (factor == 1f) {
-            return definition
-        }
-
-        val groupBounds = calculateBounds(members)
-
-        val centerX = groupBounds.centerX
-        val centerY = groupBounds.centerY
-
-        val updated = members.map { element ->
-            val x = centerX +
-                    (element.x - centerX) * factor
-
-            val y = centerY +
-                    (element.y - centerY) * factor
-
-            val width = element.w * factor
-            val height = element.h * factor
-
-            val fontSize = if (
-                element.type == HudElementType.TEXT
-            ) {
-                element.fontSize * factor
-            } else {
-                element.fontSize
-            }
-
-            val transformed = element.copy(
-                x = x,
-                y = y,
-                w = width,
-                h = height,
-                fontSize = fontSize
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.scale(
+                definition = source,
+                group = group("group_1", "first"),
+                factor = 11f
             )
-
-            validateElementGeometry(transformed)
-
-            transformed
-        }
-
-        return replaceElements(
-            definition = definition,
-            updatedElements = updated
-        )
-    }
-
-    // =====================================================
-    // MEMBER RESOLUTION
-    // =====================================================
-
-    private fun resolveMembers(
-        definition: HudDefinition,
-        group: HudGroup,
-        allowEmpty: Boolean = false
-    ): List<HudElement> {
-        require(
-            HudDefinition.isValidElementId(group.id)
-        ) {
-            "Недопустимый ID группы: '${group.id}'."
-        }
-
-        if (!allowEmpty) {
-            require(group.elementIds.isNotEmpty()) {
-                "Группа '${group.name}' не содержит элементов."
-            }
-        }
-
-        require(
-            group.elementIds.distinct().size ==
-                    group.elementIds.size
-        ) {
-            "Группа содержит повторяющиеся ID элементов."
-        }
-
-        val elementsById = definition.elements.associateBy {
-            it.id
-        }
-
-        val missing = group.elementIds.filterNot {
-            elementsById.containsKey(it)
-        }
-
-        require(missing.isEmpty()) {
-            "В группе есть отсутствующие элементы: " +
-                    missing.joinToString(", ")
-        }
-
-        val members = group.elementIds.map {
-            elementsById.getValue(it)
-        }
-
-        members.forEach(::validateElementGeometry)
-
-        return members
-    }
-
-    // =====================================================
-    // BOUNDS
-    // =====================================================
-
-    private fun calculateBounds(
-        elements: List<HudElement>
-    ): HudGroupBounds {
-        require(elements.isNotEmpty()) {
-            "Невозможно определить границы пустой группы."
-        }
-
-        return HudGroupBounds(
-            left = elements.minOf { it.x },
-            top = elements.minOf { it.y },
-            right = elements.maxOf { it.x + it.w },
-            bottom = elements.maxOf { it.y + it.h }
-        )
-    }
-
-    private fun boundsOf(
-        element: HudElement
-    ): HudGroupBounds {
-        return HudGroupBounds(
-            left = element.x,
-            top = element.y,
-            right = element.x + element.w,
-            bottom = element.y + element.h
-        )
-    }
-
-    private fun alignmentDelta(
-        source: HudGroupBounds,
-        target: HudGroupBounds,
-        alignment: HudElementAlignment
-    ): Pair<Float, Float> {
-        return when (alignment) {
-            HudElementAlignment.LEFT ->
-                (target.left - source.left) to 0f
-
-            HudElementAlignment.CENTER_X ->
-                (target.centerX - source.centerX) to 0f
-
-            HudElementAlignment.RIGHT ->
-                (target.right - source.right) to 0f
-
-            HudElementAlignment.TOP ->
-                0f to (target.top - source.top)
-
-            HudElementAlignment.CENTER_Y ->
-                0f to (target.centerY - source.centerY)
-
-            HudElementAlignment.BOTTOM ->
-                0f to (target.bottom - source.bottom)
         }
     }
 
-    // =====================================================
-    // VALIDATION
-    // =====================================================
-
-    private fun validateElementGeometry(
-        element: HudElement
-    ) {
-        validatePosition(element.x, "X")
-        validatePosition(element.y, "Y")
-
-        validateSize(
-            element.w,
-            "ширина",
-            requirePositive = element.type != HudElementType.TEXT
+    @Test
+    fun `scale rejects coordinates outside allowed range`() {
+        val source = definition(
+            element("left", -4000f, 10f),
+            element("right", 4000f, 10f)
         )
 
-        validateSize(
-            element.h,
-            "высота",
-            requirePositive = element.type != HudElementType.TEXT
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.scale(
+                definition = source,
+                group = group("group_1", "left", "right"),
+                factor = 2f
+            )
+        }
+    }
+
+    @Test
+    fun `scale rejects invalid text font size`() {
+        val source = definition(
+            element(
+                id = "text",
+                x = 10f,
+                y = 10f,
+                type = HudElementType.TEXT,
+                fontSize = 5f
+            )
         )
 
-        if (element.type == HudElementType.TEXT) {
-            require(
-                element.fontSize.isFinite() &&
-                        element.fontSize in
-                        HudDefinition.MIN_FONT_SIZE..
-                        HudDefinition.MAX_FONT_SIZE
-            ) {
-                "Размер шрифта элемента '${element.id}' выходит за допустимые пределы."
-            }
+        assertFailsWith<IllegalArgumentException> {
+            HudGroupTransformEditor.scale(
+                definition = source,
+                group = group("group_1", "text"),
+                factor = 0.1f
+            )
         }
     }
 
-    private fun validatePosition(
-        value: Float,
-        label: String
-    ) {
-        require(
-            value.isFinite() &&
-                    value in -HudDefinition.MAX_POSITION..
-                    HudDefinition.MAX_POSITION
-        ) {
-            "Координата $label выходит за допустимые пределы HUD."
-        }
-    }
+    @Test
+    fun `scale by one is no op`() {
+        val source = definition(element("first", 10f, 10f))
 
-    private fun validateSize(
-        value: Float,
-        label: String,
-        requirePositive: Boolean
-    ) {
-        val minimum = if (requirePositive) {
-            Float.MIN_VALUE
-        } else {
-            0f
-        }
-
-        require(
-            value.isFinite() &&
-                    value in minimum..HudDefinition.MAX_SIZE
-        ) {
-            "Размер элемента ($label) выходит за допустимые пределы HUD."
-        }
-    }
-
-    // =====================================================
-    // APPLY
-    // =====================================================
-
-    private fun replaceElements(
-        definition: HudDefinition,
-        updatedElements: List<HudElement>
-    ): HudDefinition {
-        val updatedById = updatedElements.associateBy {
-            it.id
-        }
-
-        return definition.copy(
-            elements = definition.elements.map { element ->
-                updatedById[element.id] ?: element
-            }
+        val result = HudGroupTransformEditor.scale(
+            definition = source,
+            group = group("group_1", "first"),
+            factor = 1f
         )
+
+        assertSame(source, result)
     }
 }
