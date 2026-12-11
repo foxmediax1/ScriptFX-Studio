@@ -167,6 +167,12 @@ fun ProjectWorkspace(
                     )
                 }
 
+                WorkspaceTab.HUD -> {
+                    HudPane(
+                        projectRoot = projectRoot
+                    )
+                }
+
                 WorkspaceTab.SETTINGS -> {
                     SettingsPane(
                         projectRoot = projectRoot,
