@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.cutscene
 
 object CutsceneScriptGenerator {
@@ -24,7 +23,7 @@ object CutsceneScriptGenerator {
         lines += ""
         lines += "cutscene_start $target"
 
-        // CutsceneManager.start() блокирует игрока автоматически.
+        // CutsceneManager.start() автоматически блокирует игрока.
         // Здесь состояние задаётся явно из настроек редактора.
         lines += "player_lock ${definition.lockPlayer}"
         lines += "hud_hide ${definition.hideHud}"
@@ -40,112 +39,132 @@ object CutsceneScriptGenerator {
                         ?.let { " $it" }
                         .orEmpty()
 
-                            lines +=
-                                "camera_set ${number(step.x)} ${number(step.y)} " +
-                                        "${number(step.z)} ${number(step.yaw)} " +
-                                        "${number(step.pitch)}$world"
-                        }
+                    lines +=
+                        "camera_set ${number(step.x)} ${number(step.y)} " +
+                                "${number(step.z)} ${number(step.yaw)} " +
+                                "${number(step.pitch)}$world"
+                }
 
-                    CutsceneStepKind.CAMERA_MOVE -> {
-                        lines +=
-                            "camera_move ${number(step.x)} ${number(step.y)} " +
-                                    "${number(step.z)} ${number(step.yaw)} " +
-                                    "${number(step.pitch)} ${duration(step.durationTicks)}"
-                    }
+                CutsceneStepKind.CAMERA_MOVE -> {
+                    lines +=
+                        "camera_move ${number(step.x)} ${number(step.y)} " +
+                                "${number(step.z)} ${number(step.yaw)} " +
+                                "${number(step.pitch)} ${duration(step.durationTicks)}"
+                }
 
-                    CutsceneStepKind.CAMERA_LOOK_AT -> {
-                        val command =
-                            "camera_lookat ${number(step.x)} ${number(step.y)} ${number(step.z)}"
+                CutsceneStepKind.CAMERA_LOOK_AT -> {
+                    val command =
+                        "camera_lookat ${number(step.x)} ${number(step.y)} ${number(step.z)}"
 
-                        lines += if (step.durationTicks > 0) {
-                            "$command ${duration(step.durationTicks)}"
-                        } else {
-                            command
-                        }
-                    }
-
-                    CutsceneStepKind.CAMERA_FOV -> {
-                        val command =
-                            "camera_fov ${number(step.value)}"
-
-                        lines += if (step.durationTicks > 0) {
-                            "$command ${duration(step.durationTicks)}"
-                        } else {
-                            command
-                        }
-                    }
-
-                    CutsceneStepKind.BIG_TEXT -> {
-                        lines +=
-                            "cameraBIGText ${quote(step.text)} ${duration(step.durationTicks)}"
-                    }
-
-                    CutsceneStepKind.SMALL_TEXT -> {
-                        lines +=
-                            "cameraSMALLText ${quote(step.text)} ${duration(step.durationTicks)}"
-                    }
-
-                    CutsceneStepKind.FADE_IN -> {
-                        lines +=
-                            "cameraINEffect ${duration(step.durationTicks)}"
-                    }
-
-                    CutsceneStepKind.FADE_OUT -> {
-                        lines += "cameraOUTEffect"
-                    }
-
-                    CutsceneStepKind.PLAYER_LOCK -> {
-                        lines += "player_lock ${step.enabled}"
-                    }
-
-                    CutsceneStepKind.HUD_HIDE -> {
-                        lines += "hud_hide ${step.enabled}"
-                    }
-
-                    CutsceneStepKind.LETTERBOX -> {
-                        lines +=
-                            "letterbox ${step.enabled} ${number(step.value)}"
+                    lines += if (step.durationTicks > 0) {
+                        "$command ${duration(step.durationTicks)}"
+                    } else {
+                        command
                     }
                 }
+
+                CutsceneStepKind.CAMERA_FOV -> {
+                    val command =
+                        "camera_fov ${number(step.value)}"
+
+                    lines += if (step.durationTicks > 0) {
+                        "$command ${duration(step.durationTicks)}"
+                    } else {
+                        command
+                    }
+                }
+
+                CutsceneStepKind.BIG_TEXT -> {
+                    lines +=
+                        "cameraBIGText ${quote(step.text)} ${duration(step.durationTicks)}"
+
+                    appendWait(lines, step.durationTicks)
+                }
+
+                CutsceneStepKind.SMALL_TEXT -> {
+                    lines +=
+                        "cameraSMALLText ${quote(step.text)} ${duration(step.durationTicks)}"
+
+                    appendWait(lines, step.durationTicks)
+                }
+
+                CutsceneStepKind.FADE_IN -> {
+                    lines +=
+                        "cameraINEffect ${duration(step.durationTicks)}"
+
+                    appendWait(lines, step.durationTicks)
+                }
+
+                CutsceneStepKind.FADE_OUT -> {
+                    lines += "cameraOUTEffect"
+
+                    appendWait(lines, step.durationTicks)
+                }
+
+                CutsceneStepKind.PLAYER_LOCK -> {
+                    lines += "player_lock ${step.enabled}"
+                }
+
+                CutsceneStepKind.HUD_HIDE -> {
+                    lines += "hud_hide ${step.enabled}"
+                }
+
+                CutsceneStepKind.LETTERBOX -> {
+                    lines +=
+                        "letterbox ${step.enabled} ${number(step.value)}"
+                }
             }
-
-            lines += ""
-            lines += "cutscene_end"
-
-            return lines.joinToString(
-                separator = "\n",
-                postfix = "\n"
-            )
         }
 
-        private fun duration(
-            ticks: Int
-        ): String = "$ticks.tick"
+        lines += ""
+        lines += "cutscene_end"
 
-        private fun number(
-            value: Number
-        ): String = value.toString()
-
-        /**
-         * ScriptParser поддерживает экранирование кавычек через \\".
-         * Переводы строк превращаем в пробелы, чтобы один шаг
-         * оставался одной командой .sfxs.
-         */
-        private fun quote(
-            value: String
-        ): String {
-            val normalized = value
-                .replace("\r", " ")
-                .replace("\n", " ")
-                .replace("\"", "\\\"")
-
-            return "\"$normalized\""
-        }
-
-        private fun safeComment(
-            value: String
-        ): String =
-            value
-                .replace("\r", " ")
-                .replace("\n", " ")
+        return lines.joinToString(
+            separator = "\n",
+            postfix = "\n"
+        )
     }
+
+    /**
+     * Добавляет ожидание после команд, которые сами не приостанавливают сценарий.
+     */
+    private fun appendWait(
+        lines: MutableList<String>,
+        durationTicks: Int
+    ) {
+        if (durationTicks > 0) {
+            lines += "ticktime ${duration(durationTicks)}"
+        }
+    }
+
+    private fun duration(
+        ticks: Int
+    ): String = "$ticks.tick"
+
+    private fun number(
+        value: Number
+    ): String = value.toString()
+
+    /**
+     * ScriptParser поддерживает экранирование кавычек через \\".
+     * Переводы строк заменяются пробелами, чтобы один шаг
+     * оставался одной командой .sfxs.
+     */
+    private fun quote(
+        value: String
+    ): String {
+        val normalized = value
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .replace("\"", "\\\"")
+
+        return "\"$normalized\""
+    }
+
+    private fun safeComment(
+        value: String
+    ): String =
+        value
+            .replace("\r", " ")
+            .replace("\n", " ")
+}
