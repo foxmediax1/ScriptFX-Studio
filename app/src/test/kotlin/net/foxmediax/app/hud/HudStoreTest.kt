@@ -618,7 +618,7 @@ class HudStoreTest {
             )
 
             assertTrue(
-                content.contains("\"enabled\":true")
+                content.contains("\"enabled\": true")
             )
 
             assertEquals(
