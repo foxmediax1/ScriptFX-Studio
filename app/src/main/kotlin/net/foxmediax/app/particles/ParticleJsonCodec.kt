@@ -327,17 +327,17 @@ object ParticleJsonCodec {
                 128f
             ) ?: 128f
 
-            val uvPosition = uv.floatVector(
+            val uvPosition = uv?.floatVector(
                 "uv",
                 2,
                 0f
-            )
+            ) ?: floatArrayOf(0f, 0f)
 
-            val uvSize = uv.floatVector(
+            val uvSize = uv?.floatVector(
                 "uv_size",
                 2,
                 8f
-            )
+            ) ?: floatArrayOf(8f, 8f)
 
             val tint = components
                 .objectValue(PARTICLE_TINTING)
