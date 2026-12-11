@@ -1003,22 +1003,17 @@ fun HudPane(
 // =====================================================
 
     fun createHudGroup() {
-        val current = definition ?: return
-        val elementId = selectedElementId
+        if (definition == null) return
 
         if (isNew) {
-            setStatus(
-                "Сначала сохрани HUD.",
-                true
-            )
+            setStatus("Сначала сохрани HUD.", true)
             return
         }
 
+        val elementId = selectedElementId
+
         if (elementId == null) {
-            setStatus(
-                "Сначала выбери элемент HUD.",
-                true
-            )
+            setStatus("Сначала выбери элемент HUD.", true)
             return
         }
 
@@ -1089,110 +1084,70 @@ fun HudPane(
         }
     }
 
-    if (showRenameGroupDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                showRenameGroupDialog = false
-            },
-            title = {
-                Text("Переименовать группу")
-            },
-            text = {
-                OutlinedTextField(
-                    value = groupNameDraft,
-                    onValueChange = {
-                        groupNameDraft = it
-                    },
-                    label = {
-                        Text("Название группы")
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = ::renameHudGroup
-                ) {
-                    Text("Сохранить")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        showRenameGroupDialog = false
-                    }
-                ) {
-                    Text("Отмена")
-                }
-            }
-        )
-    }
-
 // =====================================================
 // DELETE GROUP
 // =====================================================
 
-    fun deleteSelectedHudGroup() {
-        val id = selectedGroupId ?: return
+        fun deleteSelectedHudGroup() {
+            val id = selectedGroupId ?: return
 
-        try {
-            val updatedGroups = HudGroupEditor.delete(
-                hudGroups,
-                id
-            )
+            try {
+                val removedGroup = hudGroups.firstOrNull {
+                    it.id == id
+                }
 
-            val removedGroup = hudGroups.firstOrNull {
-                it.id == id
+                val updatedGroups = HudGroupEditor.delete(
+                    groups = hudGroups,
+                    groupId = id
+                )
+
+                persistGroupChanges(
+                    updatedGroups,
+                    "Группа '${removedGroup?.name ?: id}' удалена. Элементы HUD сохранены."
+                )
+
+                selectedGroupId = updatedGroups.firstOrNull()?.id
+            } catch (error: Exception) {
+                setStatus(
+                    "Не удалось удалить группу: ${error.message}",
+                    true
+                )
             }
-
-            persistGroupChanges(
-                updatedGroups,
-                "Группа '${removedGroup?.name ?: id}' удалена. Элементы HUD сохранены."
-            )
-
-            selectedGroupId = updatedGroups.firstOrNull()?.id
-        } catch (error: Exception) {
-            setStatus(
-                "Не удалось удалить группу: ${error.message}",
-                true
-            )
         }
-    }
 
 // =====================================================
 // TOGGLE GROUP MEMBERSHIP
 // =====================================================
 
-    fun toggleHudGroupMember(
-        elementId: String,
-        included: Boolean
-    ) {
-        val groupId = selectedGroupId ?: return
+        fun toggleHudGroupMember(
+            elementId: String,
+            included: Boolean
+        ) {
+            val groupId = selectedGroupId ?: return
 
-        try {
-            val updatedGroups = HudGroupEditor.setMembership(
-                groups = hudGroups,
-                groupId = groupId,
-                elementId = elementId,
-                included = included
-            )
+            try {
+                val updatedGroups = HudGroupEditor.setMembership(
+                    groups = hudGroups,
+                    groupId = groupId,
+                    elementId = elementId,
+                    included = included
+                )
 
-            persistGroupChanges(
-                updatedGroups,
-                if (included) {
-                    "Элемент '$elementId' добавлен в группу."
-                } else {
-                    "Элемент '$elementId' исключён из группы."
-                }
-            )
-        } catch (error: Exception) {
-            setStatus(
-                "Не удалось изменить состав группы: ${error.message}",
-                true
-            )
+                persistGroupChanges(
+                    updatedGroups,
+                    if (included) {
+                        "Элемент '$elementId' добавлен в группу."
+                    } else {
+                        "Элемент '$elementId' исключён из группы."
+                    }
+                )
+            } catch (error: Exception) {
+                setStatus(
+                    "Не удалось изменить состав группы: ${error.message}",
+                    true
+                )
+            }
         }
-    }
 
     // =====================================================
     // DERIVED STATE
