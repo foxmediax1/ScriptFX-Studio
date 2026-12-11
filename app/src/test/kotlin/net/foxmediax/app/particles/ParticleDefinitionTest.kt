@@ -104,8 +104,17 @@ class ParticleDefinitionTest {
 
         val issues = definition.validationIssues()
 
-        assertTrue(issues.any { it.contains("частота") })
-        assertTrue(issues.any { it.contains("Максимальное количество") })
+        assertTrue(
+            issues.any {
+                it.contains("частота", ignoreCase = true)
+            }
+        )
+
+        assertTrue(
+            issues.any {
+                it.contains("Максимальное количество")
+            }
+        )
     }
 
     @Test
