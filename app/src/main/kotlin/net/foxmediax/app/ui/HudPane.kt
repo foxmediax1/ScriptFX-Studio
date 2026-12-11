@@ -19,11 +19,7 @@ import net.foxmediax.app.hud.HudDefinition
 import net.foxmediax.app.hud.HudElement
 import net.foxmediax.app.hud.HudElementType
 import net.foxmediax.app.hud.HudStore
-import java.io.File
-import java.util.Locale
 import net.foxmediax.app.hud.HudImageImportService
-import javax.swing.JFileChooser
-import javax.swing.filechooser.FileNameExtensionFilter
 import net.foxmediax.app.hud.HudElementAlignment
 import net.foxmediax.app.hud.HudElementLayoutEditor
 import net.foxmediax.app.hud.HudLayerAction
@@ -31,6 +27,10 @@ import net.foxmediax.app.hud.HudLayerEditor
 import net.foxmediax.app.hud.HudGroup
 import net.foxmediax.app.hud.HudGroupEditor
 import net.foxmediax.app.hud.HudGroupStore
+import java.io.File
+import java.util.Locale
+import javax.swing.JFileChooser
+import javax.swing.filechooser.FileNameExtensionFilter
 
 @Composable
 fun HudPane(
@@ -148,6 +148,10 @@ fun HudPane(
         statusIsError = error
     }
 
+    // =====================================================
+    // LOAD GROUPS
+    // =====================================================
+
     fun loadGroupsForHud(
         hud: HudDefinition?
     ): String? {
@@ -182,6 +186,10 @@ fun HudPane(
             error.message ?: "Неизвестная ошибка"
         }
     }
+
+    // =====================================================
+    // SAVE GROUPS
+    // =====================================================
 
     fun persistGroupChanges(
         updatedGroups: List<HudGroup>,
@@ -224,6 +232,165 @@ fun HudPane(
     }
 
     // =====================================================
+    // CREATE GROUP
+    // =====================================================
+
+    fun createHudGroup() {
+        if (definition == null) {
+            return
+        }
+
+        if (isNew) {
+            setStatus(
+                "Сначала сохрани HUD.",
+                true
+            )
+            return
+        }
+
+        val elementId = selectedElementId
+
+        if (elementId == null) {
+            setStatus(
+                "Сначала выбери элемент HUD.",
+                true
+            )
+            return
+        }
+
+        try {
+            val updatedGroups = HudGroupEditor.create(
+                groups = hudGroups,
+                name = groupNameDraft,
+                elementIds = setOf(elementId)
+            )
+
+            val created = updatedGroups.last()
+
+            persistGroupChanges(
+                updatedGroups,
+                "Создана группа '${created.name}'."
+            )
+
+            selectedGroupId = created.id
+            groupNameDraft = ""
+            showCreateGroupDialog = false
+        } catch (error: Exception) {
+            setStatus(
+                "Не удалось создать группу: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
+    // OPEN GROUP RENAME
+    // =====================================================
+
+    fun openRenameGroupDialog() {
+        val selected = hudGroups.firstOrNull {
+            it.id == selectedGroupId
+        } ?: return
+
+        groupNameDraft = selected.name
+        showRenameGroupDialog = true
+    }
+
+    // =====================================================
+    // RENAME GROUP
+    // =====================================================
+
+    fun renameHudGroup() {
+        val id = selectedGroupId ?: return
+
+        try {
+            val updatedGroups = HudGroupEditor.rename(
+                groups = hudGroups,
+                groupId = id,
+                name = groupNameDraft
+            )
+
+            persistGroupChanges(
+                updatedGroups,
+                "Название группы обновлено."
+            )
+
+            groupNameDraft = ""
+            showRenameGroupDialog = false
+        } catch (error: Exception) {
+            setStatus(
+                "Не удалось переименовать группу: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
+    // DELETE GROUP
+    // =====================================================
+
+    fun deleteSelectedHudGroup() {
+        val id = selectedGroupId ?: return
+
+        try {
+            val removedGroup = hudGroups.firstOrNull {
+                it.id == id
+            }
+
+            val updatedGroups = HudGroupEditor.delete(
+                groups = hudGroups,
+                groupId = id
+            )
+
+            persistGroupChanges(
+                updatedGroups,
+                "Группа '${removedGroup?.name ?: id}' удалена. Элементы HUD сохранены."
+            )
+
+            selectedGroupId = updatedGroups.firstOrNull()?.id
+        } catch (error: Exception) {
+            setStatus(
+                "Не удалось удалить группу: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
+    // TOGGLE GROUP MEMBERSHIP
+    // =====================================================
+
+    fun toggleHudGroupMember(
+        elementId: String,
+        included: Boolean
+    ) {
+        val groupId = selectedGroupId ?: return
+
+        try {
+            val updatedGroups = HudGroupEditor.setMembership(
+                groups = hudGroups,
+                groupId = groupId,
+                elementId = elementId,
+                included = included
+            )
+
+            persistGroupChanges(
+                updatedGroups,
+                if (included) {
+                    "Элемент '$elementId' добавлен в группу."
+                } else {
+                    "Элемент '$elementId' исключён из группы."
+                }
+            )
+        } catch (error: Exception) {
+            setStatus(
+                "Не удалось изменить состав группы: ${error.message}",
+                true
+            )
+        }
+    }
+
+    // =====================================================
     // RELOAD
     // =====================================================
 
@@ -243,15 +410,11 @@ fun HudPane(
             selectedElementId =
                 selected?.elements?.firstOrNull()?.id
 
-            loadGroupsForHud(selected)
-
             isNew = false
 
             val groupLoadError = loadGroupsForHud(selected)
 
             hasChanges = false
-
-            // Принудительно обновляем предпросмотр PNG.
             previewRevision++
 
             if (groupLoadError == null) {
@@ -300,14 +463,11 @@ fun HudPane(
         selectedElementId =
             selected.elements.firstOrNull()?.id
 
-        loadGroupsForHud(selected)
-
         isNew = false
 
         val groupLoadError = loadGroupsForHud(selected)
 
         hasChanges = false
-
         previewRevision++
 
         setStatus(
@@ -407,11 +567,9 @@ fun HudPane(
             isNew = false
             hasChanges = false
 
-            loadGroupsForHud(saved)
+            val groupLoadError = loadGroupsForHud(saved)
 
             previewRevision++
-
-            val groupLoadError = loadGroupsForHud(saved)
 
             if (groupLoadError != null) {
                 setStatus(
@@ -437,10 +595,6 @@ fun HudPane(
         val current = definition ?: return
 
         try {
-            groupStore.delete(
-                projectRoot,
-                current.id
-            )
             if (isNew) {
                 reloadData(null)
 
@@ -456,11 +610,29 @@ fun HudPane(
                         true
                     )
                 } else {
+                    var groupDeleteError: String? = null
+
+                    try {
+                        groupStore.delete(
+                            projectRoot,
+                            current.id
+                        )
+                    } catch (error: Exception) {
+                        groupDeleteError = error.message
+                    }
+
                     reloadData(null)
 
-                    setStatus(
-                        "HUD '${current.id}' удалён."
-                    )
+                    if (groupDeleteError == null) {
+                        setStatus(
+                            "HUD '${current.id}' удалён."
+                        )
+                    } else {
+                        setStatus(
+                            "HUD удалён, но метаданные групп не удалось удалить: $groupDeleteError",
+                            true
+                        )
+                    }
                 }
             }
         } catch (error: Exception) {
@@ -470,10 +642,12 @@ fun HudPane(
             )
         }
 
-
-
         showDeleteDialog = false
     }
+
+    // =====================================================
+    // CREATE GROUP DIALOG
+    // =====================================================
 
     if (showCreateGroupDialog) {
         AlertDialog(
@@ -521,6 +695,50 @@ fun HudPane(
                 TextButton(
                     onClick = {
                         showCreateGroupDialog = false
+                    }
+                ) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
+
+    // =====================================================
+    // RENAME GROUP DIALOG
+    // =====================================================
+
+    if (showRenameGroupDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showRenameGroupDialog = false
+            },
+            title = {
+                Text("Переименовать группу")
+            },
+            text = {
+                OutlinedTextField(
+                    value = groupNameDraft,
+                    onValueChange = {
+                        groupNameDraft = it
+                    },
+                    label = {
+                        Text("Название группы")
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = ::renameHudGroup
+                ) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showRenameGroupDialog = false
                     }
                 ) {
                     Text("Отмена")
@@ -734,8 +952,8 @@ fun HudPane(
     }
 
     // =====================================================
-// DUPLICATE SELECTED ELEMENT
-// =====================================================
+    // DUPLICATE SELECTED ELEMENT
+    // =====================================================
 
     fun duplicateSelectedElement() {
         val current = definition ?: return
@@ -775,8 +993,8 @@ fun HudPane(
     }
 
     // =====================================================
-// ALIGN SELECTED ELEMENT
-// =====================================================
+    // ALIGN SELECTED ELEMENT
+    // =====================================================
 
     fun alignSelectedElement(
         alignment: HudElementAlignment
@@ -835,8 +1053,8 @@ fun HudPane(
     }
 
     // =====================================================
-// MOVE SELECTED LAYER
-// =====================================================
+    // MOVE SELECTED LAYER
+    // =====================================================
 
     fun moveSelectedLayer(
         action: HudLayerAction
@@ -935,15 +1153,20 @@ fun HudPane(
     }
 
     // =====================================================
-// IMPORT PNG IMAGE
-// =====================================================
+    // IMPORT PNG IMAGE
+    // =====================================================
 
     fun importSelectedImage() {
         val selected = definition
             ?.elements
-            ?.firstOrNull { it.id == selectedElementId }
+            ?.firstOrNull {
+                it.id == selectedElementId
+            }
 
-        if (selected == null || selected.type != HudElementType.IMAGE) {
+        if (
+            selected == null ||
+            selected.type != HudElementType.IMAGE
+        ) {
             setStatus(
                 "Сначала выбери элемент изображения.",
                 true
@@ -997,157 +1220,6 @@ fun HudPane(
             )
         }
     }
-
-    // =====================================================
-// CREATE GROUP
-// =====================================================
-
-    fun createHudGroup() {
-        if (definition == null) return
-
-        if (isNew) {
-            setStatus("Сначала сохрани HUD.", true)
-            return
-        }
-
-        val elementId = selectedElementId
-
-        if (elementId == null) {
-            setStatus("Сначала выбери элемент HUD.", true)
-            return
-        }
-
-        try {
-            val updatedGroups = HudGroupEditor.create(
-                groups = hudGroups,
-                name = groupNameDraft,
-                elementIds = setOf(elementId)
-            )
-
-            val created = updatedGroups.last()
-
-            persistGroupChanges(
-                updatedGroups,
-                "Создана группа '${created.name}'."
-            )
-
-            selectedGroupId = created.id
-            groupNameDraft = ""
-            showCreateGroupDialog = false
-        } catch (error: Exception) {
-            setStatus(
-                "Не удалось создать группу: ${error.message}",
-                true
-            )
-        }
-    }
-
-// =====================================================
-// OPEN GROUP RENAME
-// =====================================================
-
-    fun openRenameGroupDialog() {
-        val selected = hudGroups.firstOrNull {
-            it.id == selectedGroupId
-        } ?: return
-
-        groupNameDraft = selected.name
-        showRenameGroupDialog = true
-    }
-
-// =====================================================
-// RENAME GROUP
-// =====================================================
-
-    fun renameHudGroup() {
-        val id = selectedGroupId ?: return
-
-        try {
-            val updatedGroups = HudGroupEditor.rename(
-                groups = hudGroups,
-                groupId = id,
-                name = groupNameDraft
-            )
-
-            persistGroupChanges(
-                updatedGroups,
-                "Название группы обновлено."
-            )
-
-            groupNameDraft = ""
-            showRenameGroupDialog = false
-        } catch (error: Exception) {
-            setStatus(
-                "Не удалось переименовать группу: ${error.message}",
-                true
-            )
-        }
-    }
-
-// =====================================================
-// DELETE GROUP
-// =====================================================
-
-        fun deleteSelectedHudGroup() {
-            val id = selectedGroupId ?: return
-
-            try {
-                val removedGroup = hudGroups.firstOrNull {
-                    it.id == id
-                }
-
-                val updatedGroups = HudGroupEditor.delete(
-                    groups = hudGroups,
-                    groupId = id
-                )
-
-                persistGroupChanges(
-                    updatedGroups,
-                    "Группа '${removedGroup?.name ?: id}' удалена. Элементы HUD сохранены."
-                )
-
-                selectedGroupId = updatedGroups.firstOrNull()?.id
-            } catch (error: Exception) {
-                setStatus(
-                    "Не удалось удалить группу: ${error.message}",
-                    true
-                )
-            }
-        }
-
-// =====================================================
-// TOGGLE GROUP MEMBERSHIP
-// =====================================================
-
-        fun toggleHudGroupMember(
-            elementId: String,
-            included: Boolean
-        ) {
-            val groupId = selectedGroupId ?: return
-
-            try {
-                val updatedGroups = HudGroupEditor.setMembership(
-                    groups = hudGroups,
-                    groupId = groupId,
-                    elementId = elementId,
-                    included = included
-                )
-
-                persistGroupChanges(
-                    updatedGroups,
-                    if (included) {
-                        "Элемент '$elementId' добавлен в группу."
-                    } else {
-                        "Элемент '$elementId' исключён из группы."
-                    }
-                )
-            } catch (error: Exception) {
-                setStatus(
-                    "Не удалось изменить состав группы: ${error.message}",
-                    true
-                )
-            }
-        }
 
     // =====================================================
     // DERIVED STATE
@@ -1600,6 +1672,8 @@ fun HudPane(
                         color = StudioColors.Border
                     )
 
+                    // ELEMENT LAYOUT
+
                     HudLayoutInspector(
                         selectedElement = selectedElement,
                         referenceElements = alignmentReferences,
@@ -1625,6 +1699,23 @@ fun HudPane(
                         color = StudioColors.Border
                     )
 
+                    // LAYER EDITOR
+
+                    HudLayerInspector(
+                        definition = current,
+                        selectedElementId = selectedElementId,
+                        onSelectElement = { id ->
+                            selectedElementId = id
+                        },
+                        onMoveLayer = ::moveSelectedLayer
+                    )
+
+                    HorizontalDivider(
+                        color = StudioColors.Border
+                    )
+
+                    // GROUP EDITOR
+
                     HudGroupInspector(
                         groups = hudGroups,
                         elements = current.elements,
@@ -1638,7 +1729,8 @@ fun HudPane(
                                 it.id == groupId
                             }
 
-                            val firstMember = group?.elementIds?.firstOrNull()
+                            val firstMember =
+                                group?.elementIds?.firstOrNull()
 
                             if (
                                 firstMember != null &&
@@ -1744,7 +1836,7 @@ fun HudPane(
     }
 
     // =====================================================
-    // CREATE DIALOG
+    // CREATE HUD DIALOG
     // =====================================================
 
     if (showCreateDialog) {
@@ -1811,7 +1903,7 @@ fun HudPane(
     }
 
     // =====================================================
-    // DELETE DIALOG
+    // DELETE HUD DIALOG
     // =====================================================
 
     if (showDeleteDialog) {
@@ -2180,6 +2272,10 @@ private fun HudElementInspector(
     }
 }
 
+// =========================================================
+// LAYOUT INSPECTOR
+// =========================================================
+
 @Composable
 private fun HudLayoutInspector(
     selectedElement: HudElement?,
@@ -2211,8 +2307,6 @@ private fun HudLayoutInspector(
             return
         }
 
-        // GRID SNAP
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -2233,9 +2327,7 @@ private fun HudLayoutInspector(
             HudIntField(
                 label = "Шаг сетки",
                 value = gridSize,
-                onValueChange = { value ->
-                    onGridSizeChange(value)
-                }
+                onValueChange = onGridSizeChange
             )
 
             Text(
@@ -2249,8 +2341,6 @@ private fun HudLayoutInspector(
         HorizontalDivider(
             color = StudioColors.Border
         )
-
-        // ALIGNMENT REFERENCE
 
         Text(
             "Выравнивание относительно",
@@ -2428,10 +2518,6 @@ private fun HudLayerInspector(
             return
         }
 
-        // -------------------------------------------------
-        // LAYER LIST
-        // -------------------------------------------------
-
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -2522,10 +2608,6 @@ private fun HudLayerInspector(
             style = MaterialTheme.typography.labelMedium
         )
 
-        // -------------------------------------------------
-        // MOVE TO FRONT / BACK
-        // -------------------------------------------------
-
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -2537,9 +2619,7 @@ private fun HudLayerInspector(
                 enabled = canMoveForward,
                 modifier = Modifier.weight(1f)
             ) {
-                Text(
-                    "На передний"
-                )
+                Text("На передний")
             }
 
             OutlinedButton(
@@ -2549,15 +2629,9 @@ private fun HudLayerInspector(
                 enabled = canMoveBackward,
                 modifier = Modifier.weight(1f)
             ) {
-                Text(
-                    "На задний"
-                )
+                Text("На задний")
             }
         }
-
-        // -------------------------------------------------
-        // MOVE ONE LAYER
-        // -------------------------------------------------
 
         Row(
             modifier = Modifier.fillMaxWidth(),
