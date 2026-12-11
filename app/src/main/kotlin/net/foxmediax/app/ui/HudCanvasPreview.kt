@@ -379,10 +379,17 @@ fun HudCanvasPreview(
                 }
             }
             .pointerInput(definition.id) {
-                // Не добавляем definition.elements в ключ pointerInput:
-                // при перетаскивании модель меняется на каждом событии,
-                // но обработчик жеста должен оставаться активным.
                 var draggingElementId: String? = null
+
+                // Начальная позиция курсора.
+                var dragStartPointer = Offset.Zero
+
+                // Начальные координаты элемента.
+                var dragStartElementX = 0f
+                var dragStartElementY = 0f
+
+                // Масштаб холста фиксируется на время перетаскивания.
+                var dragScale = 1f
 
                 detectDragGestures(
                     onDragStart = { pointer ->
@@ -396,46 +403,54 @@ fun HudCanvasPreview(
                         )
 
                         draggingElementId = hit?.id
+
+                        if (hit != null) {
+                            dragStartPointer = pointer
+
+                            dragStartElementX = hit.x
+                            dragStartElementY = hit.y
+
+                            dragScale = calculateHudCanvasTransform(
+                                viewWidth = size.width.toFloat(),
+                                viewHeight = size.height.toFloat(),
+                                definition = current
+                            ).scale.coerceAtLeast(0.01f)
+                        }
+
                         latestOnSelectElement(hit?.id)
                     },
+
                     onDragEnd = {
                         draggingElementId = null
                     },
+
                     onDragCancel = {
                         draggingElementId = null
                     },
-                    onDrag = { change, dragAmount ->
+
+                    onDrag = { change, _ ->
                         val elementId = draggingElementId
                             ?: return@detectDragGestures
 
-                        change.consume()
+                        // Текущее положение курсора относительно
+                        // начальной точки перетаскивания.
+                        val pointerDelta =
+                            change.position - dragStartPointer
 
-                        val current = latestDefinition
+                        // Переводим экранные пиксели в координаты HUD.
+                        val newX = dragStartElementX +
+                                pointerDelta.x / dragScale
 
-                        val element = current.elements.firstOrNull {
-                            it.id == elementId
-                        } ?: run {
-                            draggingElementId = null
-                            return@detectDragGestures
-                        }
-
-                        val transform = calculateHudCanvasTransform(
-                            viewWidth = size.width.toFloat(),
-                            viewHeight = size.height.toFloat(),
-                            definition = current
-                        )
-
-                        val newX =
-                            element.x + dragAmount.x / transform.scale
-
-                        val newY =
-                            element.y + dragAmount.y / transform.scale
+                        val newY = dragStartElementY +
+                                pointerDelta.y / dragScale
 
                         latestOnMoveElement(
                             elementId,
                             newX,
                             newY
                         )
+
+                        change.consume()
                     }
                 )
             }
