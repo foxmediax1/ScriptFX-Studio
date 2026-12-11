@@ -1,10 +1,8 @@
 package net.foxmediax.app.ui
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,17 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import net.foxmediax.app.hud.HudAnchor
 import net.foxmediax.app.hud.HudAnimation
 import net.foxmediax.app.hud.HudDefinition
@@ -33,10 +21,6 @@ import net.foxmediax.app.hud.HudElementType
 import net.foxmediax.app.hud.HudStore
 import java.io.File
 import java.util.Locale
-import kotlin.math.min
-
-private const val HUD_PREVIEW_WIDTH = 640f
-private const val HUD_PREVIEW_HEIGHT = 360f
 
 @Composable
 fun HudPane(
@@ -45,6 +29,10 @@ fun HudPane(
     val store = remember(projectRoot) {
         HudStore(projectRoot)
     }
+
+    // =====================================================
+    // STATE
+    // =====================================================
 
     var hudList by remember(projectRoot) {
         mutableStateOf(emptyList<HudDefinition>())
@@ -70,6 +58,10 @@ fun HudPane(
         mutableStateOf(false)
     }
 
+    var previewRevision by remember(projectRoot) {
+        mutableIntStateOf(0)
+    }
+
     var status by remember(projectRoot) {
         mutableStateOf("Редактор HUD готов.")
     }
@@ -77,6 +69,10 @@ fun HudPane(
     var statusIsError by remember(projectRoot) {
         mutableStateOf(false)
     }
+
+    // =====================================================
+    // DIALOG STATE
+    // =====================================================
 
     var showCreateDialog by remember {
         mutableStateOf(false)
@@ -94,9 +90,9 @@ fun HudPane(
         mutableStateOf("")
     }
 
-    var previewRevision by remember(projectRoot) {
-        mutableIntStateOf(0)
-    }
+    // =====================================================
+    // STATUS
+    // =====================================================
 
     fun setStatus(
         message: String,
@@ -105,6 +101,10 @@ fun HudPane(
         status = message
         statusIsError = error
     }
+
+    // =====================================================
+    // RELOAD
+    // =====================================================
 
     fun reloadData(
         preferredId: String? = selectedHudId
@@ -118,10 +118,15 @@ fun HudPane(
 
             definition = selected
             selectedHudId = selected?.id
-            selectedElementId = selected?.elements?.firstOrNull()?.id
+
+            selectedElementId =
+                selected?.elements?.firstOrNull()?.id
 
             isNew = false
             hasChanges = false
+
+            // Принудительно обновляем предпросмотр PNG.
+            previewRevision++
 
             setStatus(
                 "Загружено HUD: ${hudList.size}."
@@ -138,6 +143,10 @@ fun HudPane(
         reloadData(null)
     }
 
+    // =====================================================
+    // DEFINITION UPDATE
+    // =====================================================
+
     fun updateDefinition(
         transform: (HudDefinition) -> HudDefinition
     ) {
@@ -147,18 +156,32 @@ fun HudPane(
         hasChanges = true
     }
 
+    // =====================================================
+    // SELECT HUD
+    // =====================================================
+
     fun chooseHud(
         selected: HudDefinition
     ) {
         definition = selected
         selectedHudId = selected.id
-        selectedElementId = selected.elements.firstOrNull()?.id
+
+        selectedElementId =
+            selected.elements.firstOrNull()?.id
 
         isNew = false
         hasChanges = false
 
-        setStatus("Выбран HUD: ${selected.title}")
+        previewRevision++
+
+        setStatus(
+            "Выбран HUD: ${selected.title}"
+        )
     }
+
+    // =====================================================
+    // CREATE HUD
+    // =====================================================
 
     fun createHud() {
         val id = newHudId.trim()
@@ -167,12 +190,18 @@ fun HudPane(
         val title = newHudTitle.trim()
 
         if (!HudDefinition.isValidId(id)) {
-            setStatus("Некорректный ID HUD.", true)
+            setStatus(
+                "Некорректный ID HUD.",
+                true
+            )
             return
         }
 
         if (hudList.any { it.id == id }) {
-            setStatus("HUD с ID '$id' уже существует.", true)
+            setStatus(
+                "HUD с ID '$id' уже существует.",
+                true
+            )
             return
         }
 
@@ -183,19 +212,28 @@ fun HudPane(
 
         definition = created
         selectedHudId = id
-        selectedElementId = created.elements.firstOrNull()?.id
+
+        selectedElementId =
+            created.elements.firstOrNull()?.id
 
         isNew = true
         hasChanges = true
 
         showCreateDialog = false
+
         newHudId = ""
         newHudTitle = ""
+
+        previewRevision++
 
         setStatus(
             "Создан новый HUD. Настрой его и нажми «Сохранить»."
         )
     }
+
+    // =====================================================
+    // SAVE HUD
+    // =====================================================
 
     fun saveHud() {
         val current = definition ?: return
@@ -228,6 +266,8 @@ fun HudPane(
             isNew = false
             hasChanges = false
 
+            previewRevision++
+
             setStatus(
                 "HUD сохранён: hud/${saved.id}.json"
             )
@@ -239,13 +279,20 @@ fun HudPane(
         }
     }
 
+    // =====================================================
+    // DELETE HUD
+    // =====================================================
+
     fun deleteHud() {
         val current = definition ?: return
 
         try {
             if (isNew) {
                 reloadData(null)
-                setStatus("Создание HUD отменено.")
+
+                setStatus(
+                    "Создание HUD отменено."
+                )
             } else {
                 val deleted = store.delete(current)
 
@@ -256,6 +303,7 @@ fun HudPane(
                     )
                 } else {
                     reloadData(null)
+
                     setStatus(
                         "HUD '${current.id}' удалён."
                     )
@@ -271,12 +319,39 @@ fun HudPane(
         showDeleteDialog = false
     }
 
+    // =====================================================
+    // ELEMENT ID GENERATOR
+    // =====================================================
+
+    fun nextElementId(
+        current: HudDefinition
+    ): String {
+        var index = 1
+
+        while (
+            current.elements.any {
+                it.id == "element_$index"
+            }
+        ) {
+            index++
+        }
+
+        return "element_$index"
+    }
+
+    // =====================================================
+    // ADD ELEMENT
+    // =====================================================
+
     fun addElement(
         type: HudElementType
     ) {
         val current = definition ?: return
 
-        if (current.elements.size >= HudDefinition.MAX_ELEMENTS) {
+        if (
+            current.elements.size >=
+            HudDefinition.MAX_ELEMENTS
+        ) {
             setStatus(
                 "Достигнут лимит элементов HUD.",
                 true
@@ -284,7 +359,7 @@ fun HudPane(
             return
         }
 
-        val id = nextHudElementId(current)
+        val id = nextElementId(current)
 
         val element = when (type) {
             HudElementType.RECT -> HudElement(
@@ -332,6 +407,10 @@ fun HudPane(
         )
     }
 
+    // =====================================================
+    // UPDATE SELECTED ELEMENT
+    // =====================================================
+
     fun updateSelectedElement(
         transform: (HudElement) -> HudElement
     ) {
@@ -346,7 +425,11 @@ fun HudPane(
 
         definition = current.copy(
             elements = current.elements.map { element ->
-                if (element.id == id) updated else element
+                if (element.id == id) {
+                    updated
+                } else {
+                    element
+                }
             }
         )
 
@@ -356,6 +439,55 @@ fun HudPane(
 
         hasChanges = true
     }
+
+    // =====================================================
+    // MOVE ELEMENT
+    // =====================================================
+
+    fun moveElement(
+        id: String,
+        x: Float,
+        y: Float
+    ) {
+        if (!x.isFinite() || !y.isFinite()) {
+            return
+        }
+
+        val current = definition ?: return
+
+        if (current.elements.none { it.id == id }) {
+            return
+        }
+
+        val safeX = x.coerceIn(
+            -HudDefinition.MAX_POSITION,
+            HudDefinition.MAX_POSITION
+        )
+
+        val safeY = y.coerceIn(
+            -HudDefinition.MAX_POSITION,
+            HudDefinition.MAX_POSITION
+        )
+
+        definition = current.copy(
+            elements = current.elements.map { element ->
+                if (element.id == id) {
+                    element.copy(
+                        x = safeX,
+                        y = safeY
+                    )
+                } else {
+                    element
+                }
+            }
+        )
+
+        hasChanges = true
+    }
+
+    // =====================================================
+    // REMOVE SELECTED ELEMENT
+    // =====================================================
 
     fun removeSelectedElement() {
         val current = definition ?: return
@@ -373,11 +505,19 @@ fun HudPane(
             elements = remaining
         )
 
-        selectedElementId = remaining.firstOrNull()?.id
+        selectedElementId =
+            remaining.firstOrNull()?.id
+
         hasChanges = true
 
-        setStatus("Элемент '$id' удалён.")
+        setStatus(
+            "Элемент '$id' удалён."
+        )
     }
+
+    // =====================================================
+    // DERIVED STATE
+    // =====================================================
 
     val current = definition
 
@@ -385,7 +525,12 @@ fun HudPane(
         it.id == selectedElementId
     }
 
-    val validationIssues = current?.validationIssues().orEmpty()
+    val validationIssues =
+        current?.validationIssues().orEmpty()
+
+    // =====================================================
+    // MAIN LAYOUT
+    // =====================================================
 
     Column(
         modifier = Modifier
@@ -400,8 +545,9 @@ fun HudPane(
                 .fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+
             // =================================================
-            // HUD LIST
+            // LEFT PANEL: HUD LIST
             // =================================================
 
             Column(
@@ -468,7 +614,8 @@ fun HudPane(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     hudList.forEach { item ->
-                        val active = item.id == selectedHudId
+                        val active =
+                            item.id == selectedHudId
 
                         Column(
                             modifier = Modifier
@@ -526,14 +673,18 @@ fun HudPane(
                 )
 
                 Text(
-                    "Файл: ${current?.let { "hud/${it.id}.json" } ?: "не выбран"}",
+                    "Файл: ${
+                        current?.let {
+                            "hud/${it.id}.json"
+                        } ?: "не выбран"
+                    }",
                     color = StudioColors.TextMuted,
                     style = MaterialTheme.typography.labelSmall
                 )
             }
 
             // =================================================
-            // PREVIEW
+            // CENTER PANEL: PREVIEW
             // =================================================
 
             Column(
@@ -562,7 +713,7 @@ fun HudPane(
                         )
 
                         Text(
-                            "Экран 640 × 360 · нажми на элемент для выбора",
+                            "Экран 640 × 360 · выбери или перетащи элемент",
                             color = StudioColors.TextMuted,
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -571,11 +722,14 @@ fun HudPane(
                     Spacer(Modifier.weight(1f))
 
                     Text(
-                        current?.anchor?.displayName() ?: "HUD не выбран",
+                        current?.anchor?.displayName()
+                            ?: "HUD не выбран",
                         color = StudioColors.AccentHover,
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
+
+                // ELEMENT TOOLBAR
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -587,7 +741,8 @@ fun HudPane(
                             addElement(HudElementType.RECT)
                         },
                         enabled = current != null &&
-                                current.elements.size < HudDefinition.MAX_ELEMENTS
+                                current.elements.size <
+                                HudDefinition.MAX_ELEMENTS
                     ) {
                         Text("+ Прямоугольник")
                     }
@@ -597,7 +752,8 @@ fun HudPane(
                             addElement(HudElementType.TEXT)
                         },
                         enabled = current != null &&
-                                current.elements.size < HudDefinition.MAX_ELEMENTS
+                                current.elements.size <
+                                HudDefinition.MAX_ELEMENTS
                     ) {
                         Text("+ Текст")
                     }
@@ -607,7 +763,8 @@ fun HudPane(
                             addElement(HudElementType.IMAGE)
                         },
                         enabled = current != null &&
-                                current.elements.size < HudDefinition.MAX_ELEMENTS
+                                current.elements.size <
+                                HudDefinition.MAX_ELEMENTS
                     ) {
                         Text("+ Изображение")
                     }
@@ -619,11 +776,13 @@ fun HudPane(
                         enabled = selectedElement != null
                     ) {
                         Text(
-                            "Удалить элемент",
+                            "Удалить",
                             color = StudioColors.Error
                         )
                     }
                 }
+
+                // CANVAS
 
                 Box(
                     modifier = Modifier
@@ -645,15 +804,20 @@ fun HudPane(
                             modifier = Modifier.align(Alignment.Center)
                         )
                     } else {
-                        HudPreviewCanvas(
+                        HudCanvasPreview(
+                            projectRoot = projectRoot,
                             definition = current,
+                            imageRevision = previewRevision,
                             selectedElementId = selectedElementId,
-                            onSelectElement = {
-                                selectedElementId = it
-                            }
+                            onSelectElement = { id ->
+                                selectedElementId = id
+                            },
+                            onMoveElement = ::moveElement
                         )
                     }
                 }
+
+                // PREVIEW FOOTER
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -680,7 +844,7 @@ fun HudPane(
             }
 
             // =================================================
-            // INSPECTOR
+            // RIGHT PANEL: INSPECTOR
             // =================================================
 
             Column(
@@ -710,6 +874,9 @@ fun HudPane(
                         color = StudioColors.TextMuted
                     )
                 } else {
+
+                    // PANEL
+
                     HudPanelInspector(
                         definition = current,
                         onChange = ::updateDefinition
@@ -719,12 +886,16 @@ fun HudPane(
                         color = StudioColors.Border
                     )
 
+                    // SHOW ANIMATION
+
                     HudAnimationInspector(
                         title = "Анимация появления",
                         animation = current.showAnim,
                         onChange = { animation ->
                             updateDefinition {
-                                it.copy(showAnim = animation)
+                                it.copy(
+                                    showAnim = animation
+                                )
                             }
                         }
                     )
@@ -732,13 +903,17 @@ fun HudPane(
                     HorizontalDivider(
                         color = StudioColors.Border
                     )
+
+                    // HIDE ANIMATION
 
                     HudAnimationInspector(
                         title = "Анимация скрытия",
                         animation = current.hideAnim,
                         onChange = { animation ->
                             updateDefinition {
-                                it.copy(hideAnim = animation)
+                                it.copy(
+                                    hideAnim = animation
+                                )
                             }
                         }
                     )
@@ -746,6 +921,8 @@ fun HudPane(
                     HorizontalDivider(
                         color = StudioColors.Border
                     )
+
+                    // ELEMENT
 
                     HudElementInspector(
                         element = selectedElement,
@@ -759,6 +936,8 @@ fun HudPane(
                     HorizontalDivider(
                         color = StudioColors.Border
                     )
+
+                    // VALIDATION
 
                     Text(
                         "Проверка данных",
@@ -786,13 +965,16 @@ fun HudPane(
                         color = StudioColors.Border
                     )
 
+                    // SAVE / DELETE
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Button(
                             onClick = ::saveHud,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            enabled = hasChanges || isNew
                         ) {
                             Text("Сохранить")
                         }
@@ -804,7 +986,11 @@ fun HudPane(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                if (isNew) "Отменить" else "Удалить",
+                                if (isNew) {
+                                    "Отменить"
+                                } else {
+                                    "Удалить"
+                                },
                                 color = StudioColors.Error
                             )
                         }
@@ -814,7 +1000,7 @@ fun HudPane(
         }
 
         // =================================================
-        // STATUS
+        // STATUS BAR
         // =================================================
 
         Text(
@@ -829,7 +1015,10 @@ fun HudPane(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
                 .background(StudioColors.Surface)
-                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .padding(
+                    horizontal = 10.dp,
+                    vertical = 7.dp
+                )
         )
     }
 
@@ -851,8 +1040,8 @@ fun HudPane(
                 ) {
                     OutlinedTextField(
                         value = newHudId,
-                        onValueChange = {
-                            newHudId = it.lowercase(Locale.ROOT)
+                        onValueChange = { value ->
+                            newHudId = value.lowercase(Locale.ROOT)
                         },
                         label = {
                             Text("ID HUD")
@@ -865,8 +1054,8 @@ fun HudPane(
 
                     OutlinedTextField(
                         value = newHudTitle,
-                        onValueChange = {
-                            newHudTitle = it
+                        onValueChange = { value ->
+                            newHudTitle = value
                         },
                         label = {
                             Text("Название")
@@ -1092,7 +1281,9 @@ private fun HudElementInspector(
             value = element.id,
             onValueChange = { value ->
                 onChange(
-                    element.copy(id = value.lowercase(Locale.ROOT))
+                    element.copy(
+                        id = value.lowercase(Locale.ROOT)
+                    )
                 )
             }
         )
@@ -1137,7 +1328,9 @@ private fun HudElementInspector(
                 checked = element.visible,
                 onCheckedChange = { visible ->
                     onChange(
-                        element.copy(visible = visible)
+                        element.copy(
+                            visible = visible
+                        )
                     )
                 }
             )
@@ -1157,7 +1350,9 @@ private fun HudElementInspector(
                 value = element.x,
                 modifier = Modifier.weight(1f),
                 onValueChange = { value ->
-                    onChange(element.copy(x = value))
+                    onChange(
+                        element.copy(x = value)
+                    )
                 }
             )
 
@@ -1166,7 +1361,9 @@ private fun HudElementInspector(
                 value = element.y,
                 modifier = Modifier.weight(1f),
                 onValueChange = { value ->
-                    onChange(element.copy(y = value))
+                    onChange(
+                        element.copy(y = value)
+                    )
                 }
             )
         }
@@ -1179,7 +1376,9 @@ private fun HudElementInspector(
                 value = element.w,
                 modifier = Modifier.weight(1f),
                 onValueChange = { value ->
-                    onChange(element.copy(w = value))
+                    onChange(
+                        element.copy(w = value)
+                    )
                 }
             )
 
@@ -1188,7 +1387,9 @@ private fun HudElementInspector(
                 value = element.h,
                 modifier = Modifier.weight(1f),
                 onValueChange = { value ->
-                    onChange(element.copy(h = value))
+                    onChange(
+                        element.copy(h = value)
+                    )
                 }
             )
         }
@@ -1198,7 +1399,9 @@ private fun HudElementInspector(
                 label = "Цвет ARGB",
                 value = element.color,
                 onValueChange = { color ->
-                    onChange(element.copy(color = color))
+                    onChange(
+                        element.copy(color = color)
+                    )
                 }
             )
         }
@@ -1218,7 +1421,9 @@ private fun HudElementInspector(
                     value = element.text,
                     minLines = 3,
                     onValueChange = { value ->
-                        onChange(element.copy(text = value))
+                        onChange(
+                            element.copy(text = value)
+                        )
                     }
                 )
 
@@ -1226,7 +1431,9 @@ private fun HudElementInspector(
                     label = "Размер шрифта",
                     value = element.fontSize,
                     onValueChange = { value ->
-                        onChange(element.copy(fontSize = value))
+                        onChange(
+                            element.copy(fontSize = value)
+                        )
                     }
                 )
             }
@@ -1236,7 +1443,9 @@ private fun HudElementInspector(
                     label = "Путь изображения",
                     value = element.imagePath,
                     onValueChange = { value ->
-                        onChange(element.copy(imagePath = value))
+                        onChange(
+                            element.copy(imagePath = value)
+                        )
                     }
                 )
 
@@ -1284,13 +1493,17 @@ private fun HudAnimationInspector(
         HudDropdown(
             label = "Тип анимации",
             value = animation.type,
-            options = listOf("fade", "slide", "scale"),
-            optionLabel = {
-                when (it) {
+            options = listOf(
+                "fade",
+                "slide",
+                "scale"
+            ),
+            optionLabel = { type ->
+                when (type) {
                     "fade" -> "Плавное появление"
                     "slide" -> "Сглаженное движение"
                     "scale" -> "Масштабирование"
-                    else -> it
+                    else -> type
                 }
             },
             onSelected = { type ->
@@ -1305,7 +1518,9 @@ private fun HudAnimationInspector(
             value = animation.durationMs,
             onValueChange = { duration ->
                 onChange(
-                    animation.copy(durationMs = duration)
+                    animation.copy(
+                        durationMs = duration
+                    )
                 )
             }
         )
@@ -1334,303 +1549,6 @@ private fun HudAnimationInspector(
                     )
                 }
             )
-        }
-    }
-}
-
-// =========================================================
-// PREVIEW CANVAS
-// =========================================================
-
-private data class HudPreviewTransform(
-    val scale: Float,
-    val screenOrigin: Offset,
-    val panelOrigin: Offset
-)
-
-private fun calculateHudPreviewTransform(
-    viewWidth: Float,
-    viewHeight: Float,
-    definition: HudDefinition
-): HudPreviewTransform {
-    val availableWidth = (viewWidth - 32f).coerceAtLeast(1f)
-    val availableHeight = (viewHeight - 32f).coerceAtLeast(1f)
-
-    val scale = min(
-        availableWidth / HUD_PREVIEW_WIDTH,
-        availableHeight / HUD_PREVIEW_HEIGHT
-    ).coerceAtLeast(0.01f)
-
-    val screenOrigin = Offset(
-        x = (viewWidth - HUD_PREVIEW_WIDTH * scale) / 2f,
-        y = (viewHeight - HUD_PREVIEW_HEIGHT * scale) / 2f
-    )
-
-    val panelX = when (definition.anchor) {
-        HudAnchor.TOP_LEFT,
-        HudAnchor.CENTER_LEFT,
-        HudAnchor.BOTTOM_LEFT ->
-            definition.offsetX
-
-        HudAnchor.TOP_CENTER,
-        HudAnchor.CENTER,
-        HudAnchor.BOTTOM_CENTER ->
-            (HUD_PREVIEW_WIDTH - definition.width) / 2f +
-                    definition.offsetX
-
-        HudAnchor.TOP_RIGHT,
-        HudAnchor.CENTER_RIGHT,
-        HudAnchor.BOTTOM_RIGHT ->
-            HUD_PREVIEW_WIDTH - definition.width -
-                    definition.offsetX
-    }
-
-    val panelY = when (definition.anchor) {
-        HudAnchor.TOP_LEFT,
-        HudAnchor.TOP_CENTER,
-        HudAnchor.TOP_RIGHT ->
-            definition.offsetY
-
-        HudAnchor.CENTER_LEFT,
-        HudAnchor.CENTER,
-        HudAnchor.CENTER_RIGHT ->
-            (HUD_PREVIEW_HEIGHT - definition.height) / 2f +
-                    definition.offsetY
-
-        HudAnchor.BOTTOM_LEFT,
-        HudAnchor.BOTTOM_CENTER,
-        HudAnchor.BOTTOM_RIGHT ->
-            HUD_PREVIEW_HEIGHT - definition.height -
-                    definition.offsetY
-    }
-
-    return HudPreviewTransform(
-        scale = scale,
-        screenOrigin = screenOrigin,
-        panelOrigin = Offset(panelX, panelY)
-    )
-}
-
-@Composable
-private fun HudPreviewCanvas(
-    definition: HudDefinition,
-    selectedElementId: String?,
-    onSelectElement: (String?) -> Unit
-) {
-    val textMeasurer = rememberTextMeasurer()
-
-    Canvas(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(
-                definition.id,
-                definition.elements,
-                definition.anchor,
-                definition.offsetX,
-                definition.offsetY,
-                definition.width,
-                definition.height
-            ) {
-                detectTapGestures { tap ->
-                    val transform = calculateHudPreviewTransform(
-                        viewWidth = size.width.toFloat(),
-                        viewHeight = size.height.toFloat(),
-                        definition = definition
-                    )
-
-                    val screenX =
-                        (tap.x - transform.screenOrigin.x) /
-                                transform.scale
-
-                    val screenY =
-                        (tap.y - transform.screenOrigin.y) /
-                                transform.scale
-
-                    if (
-                        screenX !in 0f..HUD_PREVIEW_WIDTH ||
-                        screenY !in 0f..HUD_PREVIEW_HEIGHT
-                    ) {
-                        onSelectElement(null)
-                        return@detectTapGestures
-                    }
-
-                    val localX =
-                        screenX - transform.panelOrigin.x
-
-                    val localY =
-                        screenY - transform.panelOrigin.y
-
-                    val hit = definition.elements
-                        .asReversed()
-                        .firstOrNull { element ->
-                            element.visible &&
-                                    localX >= element.x &&
-                                    localY >= element.y &&
-                                    localX <= element.x + element.w &&
-                                    localY <= element.y + element.h
-                        }
-
-                    onSelectElement(hit?.id)
-                }
-            }
-    ) {
-        val transform = calculateHudPreviewTransform(
-            viewWidth = size.width,
-            viewHeight = size.height,
-            definition = definition
-        )
-
-        val scale = transform.scale
-
-        val screenWidth = HUD_PREVIEW_WIDTH * scale
-        val screenHeight = HUD_PREVIEW_HEIGHT * scale
-
-        val screenLeft = transform.screenOrigin.x
-        val screenTop = transform.screenOrigin.y
-
-        // Screen background.
-        drawRoundRect(
-            color = Color(0xFF11141D),
-            topLeft = transform.screenOrigin,
-            size = Size(
-                screenWidth,
-                screenHeight
-            ),
-            cornerRadius = CornerRadius(7f * scale)
-        )
-
-        // Preview grid.
-        var gridX = 0f
-
-        while (gridX <= HUD_PREVIEW_WIDTH) {
-            val x = screenLeft + gridX * scale
-
-            drawLine(
-                color = Color(0xFF252A35),
-                start = Offset(x, screenTop),
-                end = Offset(x, screenTop + screenHeight),
-                strokeWidth = 0.6f
-            )
-
-            gridX += 32f
-        }
-
-        var gridY = 0f
-
-        while (gridY <= HUD_PREVIEW_HEIGHT) {
-            val y = screenTop + gridY * scale
-
-            drawLine(
-                color = Color(0xFF252A35),
-                start = Offset(screenLeft, y),
-                end = Offset(screenLeft + screenWidth, y),
-                strokeWidth = 0.6f
-            )
-
-            gridY += 32f
-        }
-
-        drawRoundRect(
-            color = Color(0xFF454A58),
-            topLeft = transform.screenOrigin,
-            size = Size(
-                screenWidth,
-                screenHeight
-            ),
-            cornerRadius = CornerRadius(7f * scale),
-            style = Stroke(1f)
-        )
-
-        // HUD panel.
-        val panelOrigin = Offset(
-            x = screenLeft + transform.panelOrigin.x * scale,
-            y = screenTop + transform.panelOrigin.y * scale
-        )
-
-        drawRect(
-            color = Color(definition.background),
-            topLeft = panelOrigin,
-            size = Size(
-                definition.width * scale,
-                definition.height * scale
-            )
-        )
-
-        definition.elements.forEach { element ->
-            if (!element.visible) {
-                return@forEach
-            }
-
-            val elementOrigin = Offset(
-                x = panelOrigin.x + element.x * scale,
-                y = panelOrigin.y + element.y * scale
-            )
-
-            val elementSize = Size(
-                width = element.w * scale,
-                height = element.h * scale
-            )
-
-            when (element.type) {
-                HudElementType.RECT -> {
-                    drawRect(
-                        color = Color(element.color),
-                        topLeft = elementOrigin,
-                        size = elementSize
-                    )
-                }
-
-                HudElementType.TEXT -> {
-                    drawText(
-                        textMeasurer = textMeasurer,
-                        text = element.text,
-                        topLeft = elementOrigin,
-                        style = TextStyle(
-                            color = Color(element.color),
-                            fontSize = (
-                                    element.fontSize * scale
-                                    ).coerceIn(6f, 44f).sp
-                        )
-                    )
-                }
-
-                HudElementType.IMAGE -> {
-                    drawRect(
-                        color = Color(0x553B77B8),
-                        topLeft = elementOrigin,
-                        size = elementSize
-                    )
-
-                    drawRect(
-                        color = Color(0xFF6B9DD1),
-                        topLeft = elementOrigin,
-                        size = elementSize,
-                        style = Stroke(1f)
-                    )
-
-                    drawText(
-                        textMeasurer = textMeasurer,
-                        text = "IMAGE",
-                        topLeft = Offset(
-                            elementOrigin.x + 4f * scale,
-                            elementOrigin.y + 4f * scale
-                        ),
-                        style = TextStyle(
-                            color = Color.White,
-                            fontSize = (10f * scale).coerceIn(6f, 16f).sp
-                        )
-                    )
-                }
-            }
-
-            if (element.id == selectedElementId) {
-                drawRect(
-                    color = StudioColors.Accent,
-                    topLeft = elementOrigin,
-                    size = elementSize,
-                    style = Stroke(2f)
-                )
-            }
         }
     }
 }
@@ -1788,22 +1706,6 @@ private fun <T> HudDropdown(
 // HELPERS
 // =========================================================
 
-private fun nextHudElementId(
-    definition: HudDefinition
-): String {
-    var index = 1
-
-    while (
-        definition.elements.any {
-            it.id == "element_$index"
-        }
-    ) {
-        index++
-    }
-
-    return "element_$index"
-}
-
 private fun formatHudFloat(
     value: Float
 ): String {
@@ -1819,12 +1721,13 @@ private fun formatHudFloat(
 
 private fun formatHudColor(
     value: Int
-): String =
-    String.format(
+): String {
+    return String.format(
         Locale.ROOT,
         "#%08X",
         value
     )
+}
 
 private fun parseHudColor(
     value: String
