@@ -19,22 +19,7 @@ enum class TriggerKind {
 /**
  * Определение триггера ScriptFX.
  *
- * Формат совместим с TriggerRegistry из ScriptFX Mod:
- *
- * {
- *   "id": "forest_enter",
- *   "title": "Вход в лес",
- *   "kind": "ZONE",
- *   "x": 100.0,
- *   "y": 64.0,
- *   "z": 200.0,
- *   "dimension": "overworld",
- *   "radius": 10.0,
- *   "actionScript": "startscript forest_intro",
- *   "once": true,
- *   "active": true,
- *   "onExit": false
- * }
+ * Формат совместим с TriggerRegistry из ScriptFX Mod.
  *
  * Имя проекта в JSON не записывается:
  * runtime определяет его по родительской папке.
@@ -169,9 +154,7 @@ data class TriggerDefinition(
             Regex("^[a-z0-9][a-z0-9_-]{0,47}$")
 
         private val ITEM_ID_PATTERN =
-            Regex(
-                "^(?:[a-z0-9_.-]+:)?[a-z0-9/._-]+$"
-            )
+            Regex("^(?:[a-z0-9_.-]+:)?[a-z0-9/._-]+$")
 
         private val SUPPORTED_DIMENSIONS = setOf(
             "overworld",
@@ -217,9 +200,48 @@ data class TriggerDefinition(
          *
          * Namespace необязателен:
          * stick == minecraft:stick в runtime.
+         *
+         * Разрешены:
+         * - stick
+         * - minecraft:stick
+         * - modid:items/custom_item
+         *
+         * Запрещены:
+         * - ../stick
+         * - items/../stick
+         * - items//stick
+         * - /stick
+         * - items/
          */
-        fun isValidItemId(value: String): Boolean =
-            ITEM_ID_PATTERN.matches(value)
+        fun isValidItemId(value: String): Boolean {
+            if (!ITEM_ID_PATTERN.matches(value)) {
+                return false
+            }
+
+            val path = value.substringAfter(':')
+
+            if (
+                path.startsWith('/') ||
+                path.endsWith('/') ||
+                path.contains("//")
+            ) {
+                return false
+            }
+
+            val segments = path.split('/')
+
+            if (
+                segments.any { segment ->
+                    segment.isEmpty() ||
+                            segment == "." ||
+                            segment == ".."
+                }
+            ) {
+                return false
+            }
+
+            return true
+        }
 
         /**
          * Создаёт неактивный черновик нового триггера.
