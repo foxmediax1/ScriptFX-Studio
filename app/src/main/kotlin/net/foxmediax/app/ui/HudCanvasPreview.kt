@@ -133,12 +133,8 @@ private fun hitTestHudCanvasElement(
     val screenY =
         (pointer.y - transform.screenOrigin.y) / transform.scale
 
-    if (
-        screenX !in 0f..HUD_CANVAS_SCREEN_WIDTH ||
-        screenY !in 0f..HUD_CANVAS_SCREEN_HEIGHT
-    ) {
-        return null
-    }
+    // Не ограничиваем координаты виртуальным экраном 640 × 360.
+    // Элементы могут выходить за его границы.
 
     val localX = screenX - transform.panelOrigin.x
     val localY = screenY - transform.panelOrigin.y
@@ -226,6 +222,7 @@ fun HudCanvasPreview(
     val latestDefinition by rememberUpdatedState(definition)
     val latestOnSelectElement by rememberUpdatedState(onSelectElement)
     val latestOnMoveElement by rememberUpdatedState(onMoveElement)
+    val latestSelectedElementId by rememberUpdatedState(selectedElementId)
 
     // Ключ зависит только от ID и пути, а не от координат.
     // Перетаскивание поэтому не запускает повторную загрузку PNG.
@@ -381,20 +378,18 @@ fun HudCanvasPreview(
             .pointerInput(definition.id) {
                 var draggingElementId: String? = null
 
-                // Начальная позиция курсора.
                 var dragStartPointer = Offset.Zero
 
-                // Начальные координаты элемента.
                 var dragStartElementX = 0f
                 var dragStartElementY = 0f
 
-                // Масштаб холста фиксируется на время перетаскивания.
                 var dragScale = 1f
 
                 detectDragGestures(
                     onDragStart = { pointer ->
                         val current = latestDefinition
 
+                        // Сначала пытаемся выбрать элемент непосредственно под курсором.
                         val hit = hitTestHudCanvasElement(
                             pointer = pointer,
                             viewWidth = size.width.toFloat(),
@@ -402,22 +397,31 @@ fun HudCanvasPreview(
                             definition = current
                         )
 
-                        draggingElementId = hit?.id
+                        // Если курсор находится на пустом участке,
+                        // разрешаем перемещать ранее выделенный элемент.
+                        // Это позволяет вернуть полностью вышедший за границы элемент.
+                        val dragTarget = hit ?: current.elements.firstOrNull {
+                            it.id == latestSelectedElementId
+                        }
 
-                        if (hit != null) {
+                        draggingElementId = dragTarget?.id
+
+                        if (dragTarget != null) {
                             dragStartPointer = pointer
 
-                            dragStartElementX = hit.x
-                            dragStartElementY = hit.y
+                            dragStartElementX = dragTarget.x
+                            dragStartElementY = dragTarget.y
 
                             dragScale = calculateHudCanvasTransform(
                                 viewWidth = size.width.toFloat(),
                                 viewHeight = size.height.toFloat(),
                                 definition = current
                             ).scale.coerceAtLeast(0.01f)
-                        }
 
-                        latestOnSelectElement(hit?.id)
+                            latestOnSelectElement(dragTarget.id)
+                        } else {
+                            latestOnSelectElement(null)
+                        }
                     },
 
                     onDragEnd = {
@@ -432,12 +436,9 @@ fun HudCanvasPreview(
                         val elementId = draggingElementId
                             ?: return@detectDragGestures
 
-                        // Текущее положение курсора относительно
-                        // начальной точки перетаскивания.
                         val pointerDelta =
                             change.position - dragStartPointer
 
-                        // Переводим экранные пиксели в координаты HUD.
                         val newX = dragStartElementX +
                                 pointerDelta.x / dragScale
 
