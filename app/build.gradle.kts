@@ -1,7 +1,5 @@
-
 plugins {
     id("buildsrc.convention.kotlin-jvm")
-    // application конфликтует с compose.desktop по задаче run.
     alias(libs.plugins.compose)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.kotlinPluginSerialization)
@@ -30,4 +28,8 @@ compose.desktop {
             vendor = "FoxMediaX"
         }
     }
+}
+
+composeCompiler {
+    includeSourceInformation = false
 }
