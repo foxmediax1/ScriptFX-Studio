@@ -121,14 +121,34 @@ class GeckoGeometryEditSessionTest {
                 )
             )
 
+            // 7. Изменение дополнительных свойств кости.
+            applyEdit(
+                GeckoGeometryEditor.updateBoneProperties(
+                    geometry = current,
+                    boneName = "torso",
+                    inflate = 0.35f,
+                    mirror = true,
+                    reset = true
+                )
+            )
+
             val finalGeometry = current
 
-            assertEquals(6, history.undoCount)
+            assertEquals(7, history.undoCount)
             assertTrue(history.canUndo)
             assertEquals(0, history.redoCount)
 
+            // Проверяем новые свойства до Undo.
+            val editedTorso = current.bones.first {
+                it.name == "torso"
+            }
+
+            assertEquals(0.35f, editedTorso.inflate)
+            assertEquals(true, editedTorso.mirror)
+            assertEquals(true, editedTorso.reset)
+
             // Проверяем последовательный Undo всех операций.
-            repeat(6) {
+            repeat(7) {
                 current = history.undo(current)
                     ?: error("Undo неожиданно вернул null.")
             }
@@ -136,16 +156,16 @@ class GeckoGeometryEditSessionTest {
             assertEquals(original, current)
             assertTrue(history.canRedo)
             assertEquals(0, history.undoCount)
-            assertEquals(6, history.redoCount)
+            assertEquals(7, history.redoCount)
 
             // Проверяем последовательный Redo всех операций.
-            repeat(6) {
+            repeat(7) {
                 current = history.redo(current)
                     ?: error("Redo неожиданно вернул null.")
             }
 
             assertEquals(finalGeometry, current)
-            assertEquals(6, history.undoCount)
+            assertEquals(7, history.undoCount)
             assertEquals(0, history.redoCount)
 
             // Сохраняем итоговую геометрию в настоящий JSON-файл.
@@ -190,6 +210,11 @@ class GeckoGeometryEditSessionTest {
                 Vec3(1f, 2f, 3f),
                 attachment.pivot
             )
+
+            // Проверяем дополнительные свойства кости после загрузки.
+            assertEquals(0.35f, torso.inflate)
+            assertEquals(true, torso.mirror)
+            assertEquals(true, torso.reset)
 
             // Проверяем трансформацию существующего куба.
             val reloadedTorsoCube = torso.cubes.single()
@@ -276,6 +301,22 @@ class GeckoGeometryEditSessionTest {
                 rawTorso["custom_bone"]!!
                     .jsonObject["marker"]!!
                     .jsonPrimitive.content
+            )
+
+            // Проверяем, что дополнительные свойства записаны в JSON.
+            assertEquals(
+                "true",
+                rawTorso["reset"]!!.jsonPrimitive.content
+            )
+
+            assertEquals(
+                "true",
+                rawTorso["mirror"]!!.jsonPrimitive.content
+            )
+
+            assertEquals(
+                0.35f,
+                rawTorso["inflate"]!!.jsonPrimitive.content.toFloat()
             )
 
             val rawOriginalCube = rawTorso["cubes"]!!
