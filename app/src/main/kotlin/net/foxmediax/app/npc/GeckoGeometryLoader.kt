@@ -92,7 +92,19 @@ object GeckoGeometryLoader {
          *
          * После повторной загрузки из JSON индекс назначается заново.
          */
-        val sourceIndex: Int? = null
+        val sourceIndex: Int? = null,
+
+        /**
+         * Явное значение mirror из исходного JSON.
+         *
+         * null означает, что куб наследует mirror родительской кости.
+         * Значение Boolean означает, что в JSON у куба был собственный
+         * параметр mirror, даже если он совпадал со значением кости.
+         *
+         * Поле нужно редактору, чтобы при переключении Mirror UV кости
+         * не перезаписывать явные настройки отдельных кубов.
+         */
+        val sourceMirror: Boolean? = null
     )
 
     data class Bone(
@@ -433,9 +445,10 @@ object GeckoGeometryLoader {
 
         // Если у куба задан собственный mirror, он имеет приоритет.
         // Иначе используется значение mirror родительской кости.
-        val mirror = obj["mirror"]
+        val sourceMirror = obj["mirror"]
             ?.booleanOrNull("cube[$index].mirror")
-            ?: boneMirror
+
+        val mirror = sourceMirror ?: boneMirror
 
         val uvElement = obj["uv"]
             ?: throw IllegalArgumentException(
@@ -456,7 +469,8 @@ object GeckoGeometryLoader {
             inflate = inflate,
             mirror = mirror,
             uv = uv,
-            sourceIndex = index
+            sourceIndex = index,
+            sourceMirror = sourceMirror
         )
     }
 
