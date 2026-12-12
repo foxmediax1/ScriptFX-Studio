@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.npc
 
 import net.foxmediax.app.npc.GeckoGeometryLoader.Geometry
@@ -46,7 +45,9 @@ object GeckoGeometryEditor {
     /**
      * Изменяет дополнительные свойства кости.
      *
-     * Трансформация, кубы и остальные кости остаются нетронутыми.
+     * Трансформация и остальные кости остаются нетронутыми.
+     * Mirror наследуемых кубов обновляется вместе с костью,
+     * а явные настройки кубов сохраняются.
      * Исходная Geometry не модифицируется.
      */
     fun updateBoneProperties(
@@ -77,11 +78,33 @@ object GeckoGeometryEditor {
         }
 
         val updatedBones = geometry.bones.toMutableList()
+        val currentBone = updatedBones[boneIndex]
 
-        updatedBones[boneIndex] = updatedBones[boneIndex].copy(
+        /*
+         * Cube.mirror хранит эффективное значение:
+         * - sourceMirror == null: значение наследуется от кости;
+         * - sourceMirror != null: у куба есть собственный override.
+         *
+         * При изменении Bone Mirror UV обновляем только наследуемые
+         * кубы. Явные настройки отдельных кубов остаются неизменными.
+         */
+        val updatedCubes = if (currentBone.mirror == mirror) {
+            currentBone.cubes
+        } else {
+            currentBone.cubes.map { cube ->
+                if (cube.sourceMirror == null) {
+                    cube.copy(mirror = mirror)
+                } else {
+                    cube
+                }
+            }
+        }
+
+        updatedBones[boneIndex] = currentBone.copy(
             inflate = inflate,
             mirror = mirror,
-            reset = reset
+            reset = reset,
+            cubes = updatedCubes
         )
 
         return geometry.copy(
