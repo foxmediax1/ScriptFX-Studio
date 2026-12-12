@@ -723,8 +723,8 @@ fun NpcModelViewport(
                 zoom = newZoom
             },
             onResetCamera = {
-                yaw = -35f
-                pitch = -15f
+                yaw = NpcViewportCameraPreset.ISOMETRIC.yaw
+                pitch = NpcViewportCameraPreset.ISOMETRIC.pitch
                 zoom = 1f
             },
             onCameraPreset = { preset ->
