@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.npc
 
 import kotlin.test.Test
@@ -40,7 +39,15 @@ class GeckoGeometryBonePropertiesEditorTest {
 
         assertEquals(originalArm.pivot, updatedArm.pivot)
         assertEquals(originalArm.rotation, updatedArm.rotation)
-        assertEquals(originalArm.cubes, updatedArm.cubes)
+        assertEquals(1, updatedArm.cubes.size)
+        assertEquals(
+            originalArm.cubes.single().copy(mirror = false),
+            updatedArm.cubes.single()
+        )
+        assertEquals(
+            null,
+            updatedArm.cubes.single().sourceMirror
+        )
 
         assertEquals(
             original.bones.first { it.name == "root" },
@@ -48,6 +55,85 @@ class GeckoGeometryBonePropertiesEditorTest {
         )
 
         assertNotEquals(original, updated)
+    }
+
+    @Test
+    fun `updates inherited mirror and preserves explicit cube overrides`() {
+        val geometry = GeckoGeometryLoader.parse(
+            """
+            {
+              "minecraft:geometry": [
+                {
+                  "description": {
+                    "identifier": "geometry.mirror_inheritance_test"
+                  },
+                  "bones": [
+                    {
+                      "name": "root"
+                    },
+                    {
+                      "name": "arm",
+                      "parent": "root",
+                      "mirror": false,
+                      "cubes": [
+                        {
+                          "origin": [0, 0, 0],
+                          "size": [1, 1, 1],
+                          "uv": [0, 0]
+                        },
+                        {
+                          "origin": [2, 0, 0],
+                          "size": [1, 1, 1],
+                          "mirror": false,
+                          "uv": [2, 0]
+                        },
+                        {
+                          "origin": [4, 0, 0],
+                          "size": [1, 1, 1],
+                          "mirror": true,
+                          "uv": [4, 0]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+        ).geometries.single()
+
+        val updated = GeckoGeometryEditor.updateBoneProperties(
+            geometry = geometry,
+            boneName = "arm",
+            inflate = 0.5f,
+            mirror = true,
+            reset = false
+        )
+
+        val updatedArm = updated.bones.first {
+            it.name == "arm"
+        }
+
+        assertEquals(true, updatedArm.mirror)
+        assertEquals(
+            listOf(true, false, true),
+            updatedArm.cubes.map { it.mirror }
+        )
+        assertEquals(
+            listOf(null, false, true),
+            updatedArm.cubes.map { it.sourceMirror }
+        )
+
+        // Исходная геометрия остаётся неизменной.
+        val originalArm = geometry.bones.first {
+            it.name == "arm"
+        }
+
+        assertEquals(false, originalArm.mirror)
+        assertEquals(
+            listOf(false, false, true),
+            originalArm.cubes.map { it.mirror }
+        )
     }
 
     @Test
