@@ -63,6 +63,10 @@ fun NpcsPane(projectRoot: File) {
         mutableStateOf(NpcPropertyTab.GENERAL)
     }
 
+    var npcSearchQuery by remember {
+        mutableStateOf("")
+    }
+
     var assets by remember(projectRoot) {
         mutableStateOf(
             runCatching {
@@ -325,7 +329,7 @@ fun NpcsPane(projectRoot: File) {
             .padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // LEFT: NPC LIST
+        // LEFT: NPC LIBRARY
         Column(
             modifier = Modifier
                 .width(230.dp)
@@ -362,57 +366,158 @@ fun NpcsPane(projectRoot: File) {
 
             Spacer(Modifier.height(8.dp))
 
-            if (npcList.isEmpty()) {
+            OutlinedTextField(
+                value = npcSearchQuery,
+                onValueChange = { npcSearchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        "Поиск по имени или ID...",
+                        color = StudioColors.TextDisabled
+                    )
+                }
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            val filteredNpcs = npcList.filter { npc ->
+                npc.displayName.contains(npcSearchQuery, ignoreCase = true) ||
+                        npc.id.contains(npcSearchQuery, ignoreCase = true)
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    "В проекте пока нет NPC.",
+                    if (npcSearchQuery.isBlank()) "ВСЕ ПЕРСОНАЖИ" else "РЕЗУЛЬТАТЫ ПОИСКА",
                     color = StudioColors.TextMuted,
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.labelSmall
                 )
+
+                Spacer(Modifier.weight(1f))
+
+                Text(
+                    "${filteredNpcs.size} / ${npcList.size}",
+                    color = StudioColors.AccentHover,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            HorizontalDivider(color = StudioColors.Border)
+
+            if (filteredNpcs.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (npcList.isEmpty()) {
+                            "В проекте пока нет NPC.\nСоздай первого персонажа."
+                        } else {
+                            "По запросу ничего не найдено."
+                        },
+                        color = StudioColors.TextMuted,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             } else {
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    npcList.forEach { npc ->
+                    filteredNpcs.forEach { npc ->
                         val selected = npc.id == selectedId
 
-                        Column(
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(
-                                    if (selected) {
-                                        StudioColors.AccentSoft
+                                    if (selected) StudioColors.AccentSoft
+                                    else Color.Transparent,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) {
+                                        StudioColors.Accent.copy(alpha = 0.48f)
                                     } else {
                                         Color.Transparent
                                     },
-                                    RoundedCornerShape(7.dp)
+                                    shape = RoundedCornerShape(8.dp)
                                 )
                                 .clickable {
                                     chooseNpc(npc.id)
                                 }
                                 .padding(
-                                    horizontal = 10.dp,
+                                    horizontal = 9.dp,
                                     vertical = 9.dp
-                                )
+                                ),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                npc.displayName,
+                            Surface(
+                                modifier = Modifier.size(32.dp),
                                 color = if (selected) {
-                                    StudioColors.AccentHover
+                                    StudioColors.Accent.copy(alpha = 0.18f)
                                 } else {
-                                    StudioColors.Text
+                                    StudioColors.SurfaceAlt
                                 },
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        npc.displayName.firstOrNull()?.uppercase() ?: "N",
+                                        color = if (selected) {
+                                            StudioColors.AccentHover
+                                        } else {
+                                            StudioColors.TextMuted
+                                        },
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
 
-                            Text(
-                                npc.id,
-                                color = StudioColors.TextMuted,
-                                style = MaterialTheme.typography.labelSmall
-                            )
+                            Spacer(Modifier.width(9.dp))
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    npc.displayName,
+                                    color = if (selected) {
+                                        StudioColors.Text
+                                    } else {
+                                        StudioColors.TextMuted
+                                    },
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1
+                                )
+
+                                Text(
+                                    npc.id,
+                                    color = StudioColors.TextDisabled,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            }
+
+                            if (selected) {
+                                Text(
+                                    "●",
+                                    color = StudioColors.AccentHover,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
                         }
                     }
                 }
@@ -577,29 +682,37 @@ fun NpcsPane(projectRoot: File) {
 
             Spacer(Modifier.height(6.dp))
 
-            AssetRow(
-                title = "Модели",
-                files = assets?.models.orEmpty(),
-                onImport = {
-                    importAsset(NpcStore.AssetType.MODEL)
-                }
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AssetRow(
+                    title = "Модели",
+                    files = assets?.models.orEmpty(),
+                    onImport = {
+                        importAsset(NpcStore.AssetType.MODEL)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
 
-            AssetRow(
-                title = "Анимации",
-                files = assets?.animations.orEmpty(),
-                onImport = {
-                    importAsset(NpcStore.AssetType.ANIMATION)
-                }
-            )
+                AssetRow(
+                    title = "Анимации",
+                    files = assets?.animations.orEmpty(),
+                    onImport = {
+                        importAsset(NpcStore.AssetType.ANIMATION)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
 
-            AssetRow(
-                title = "Текстуры",
-                files = assets?.textures.orEmpty(),
-                onImport = {
-                    importAsset(NpcStore.AssetType.TEXTURE)
-                }
-            )
+                AssetRow(
+                    title = "Текстуры",
+                    files = assets?.textures.orEmpty(),
+                    onImport = {
+                        importAsset(NpcStore.AssetType.TEXTURE)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
 
             if (assets?.blockbenchProjects.orEmpty().isNotEmpty()) {
                 Text(
@@ -1207,44 +1320,80 @@ private fun rememberNpcModelPreviewState(
 private fun AssetRow(
     title: String,
     files: List<File>,
-    onImport: () -> Unit
+    onImport: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                StudioColors.SurfaceAlt,
-                RoundedCornerShape(6.dp)
-            )
-            .padding(
-                horizontal = 9.dp,
-                vertical = 6.dp
-            ),
-        verticalAlignment = Alignment.CenterVertically
+    Surface(
+        modifier = modifier,
+        color = StudioColors.SurfaceAlt,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(
+            1.dp,
+            StudioColors.BorderSoft
+        )
     ) {
         Column(
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = 10.dp,
+                    vertical = 8.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Text(
-                title,
-                color = StudioColors.Text,
-                style = MaterialTheme.typography.labelMedium
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    title,
+                    color = StudioColors.Text,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1
+                )
+
+                Spacer(Modifier.weight(1f))
+
+                Surface(
+                    color = StudioColors.AccentSoft,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        files.size.toString(),
+                        modifier = Modifier.padding(
+                            horizontal = 7.dp,
+                            vertical = 2.dp
+                        ),
+                        color = StudioColors.AccentHover,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
 
             Text(
                 if (files.isEmpty()) {
-                    "Нет импортированных файлов"
+                    "Нет файлов"
                 } else {
-                    files.joinToString { it.name }
+                    files.take(2).joinToString { it.name } +
+                            if (files.size > 2) " и ещё ${files.size - 2}" else ""
                 },
+                modifier = Modifier.heightIn(min = 30.dp),
                 color = StudioColors.TextMuted,
                 style = MaterialTheme.typography.labelSmall,
                 maxLines = 2
             )
-        }
 
-        TextButton(onClick = onImport) {
-            Text("Импорт")
+            TextButton(
+                onClick = onImport,
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .height(32.dp),
+                contentPadding = PaddingValues(
+                    horizontal = 8.dp,
+                    vertical = 0.dp
+                )
+            ) {
+                Text("Импортировать")
+            }
         }
     }
 }
