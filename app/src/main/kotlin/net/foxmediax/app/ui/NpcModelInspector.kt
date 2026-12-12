@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -18,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,10 +43,13 @@ fun NpcBoneInspector(
     onToggleCubeSelection: (Int) -> Unit,
     onSelectAllCubes: () -> Unit,
     onClearCubeSelection: () -> Unit,
-    onUpdateTransform: (
+    onUpdateBoneState: (
         String,
         GeckoGeometryLoader.Vec3,
-        GeckoGeometryLoader.Vec3?
+        GeckoGeometryLoader.Vec3?,
+        Float,
+        Boolean,
+        Boolean
     ) -> Unit,
     onRestoreTransform: (String) -> Unit,
     onUpdateCube: (
@@ -109,6 +114,14 @@ fun NpcBoneInspector(
     val hasCubeChanges = selectedCube != null &&
             originalCube != null &&
             selectedCube != originalCube
+
+    val hasBonePropertiesChanges = selectedBone != null &&
+            originalBone != null &&
+            (
+                    selectedBone.inflate != originalBone.inflate ||
+                            selectedBone.mirror != originalBone.mirror ||
+                            selectedBone.reset != originalBone.reset
+                    )
 
     val selectedCount = selectedCubeIndices.size
     val totalCubeCount = selectedBone?.cubes?.size ?: 0
@@ -211,7 +224,11 @@ fun NpcBoneInspector(
                         )
                     }
 
-                    if (hasTransformChanges || hasCubeChanges) {
+                    if (
+                        hasTransformChanges ||
+                        hasCubeChanges ||
+                        hasBonePropertiesChanges
+                    ) {
                         ModelInspectorStatus(
                             text = "Есть несохранённые изменения",
                             color = StudioColors.Warning
@@ -228,10 +245,13 @@ fun NpcBoneInspector(
                         label = "Pivot",
                         value = selectedBone.pivot,
                         onApply = { newValue ->
-                            onUpdateTransform(
+                            onUpdateBoneState(
                                 selectedBone.name,
                                 newValue,
-                                selectedBone.rotation
+                                selectedBone.rotation,
+                                selectedBone.inflate,
+                                selectedBone.mirror,
+                                selectedBone.reset
                             )
                         }
                     )
@@ -242,10 +262,13 @@ fun NpcBoneInspector(
                         value = selectedBone.rotation
                             ?: GeckoGeometryLoader.Vec3.ZERO,
                         onApply = { newValue ->
-                            onUpdateTransform(
+                            onUpdateBoneState(
                                 selectedBone.name,
                                 selectedBone.pivot,
-                                newValue
+                                newValue,
+                                selectedBone.inflate,
+                                selectedBone.mirror,
+                                selectedBone.reset
                             )
                         }
                     )
@@ -394,20 +417,74 @@ fun NpcBoneInspector(
                     title = "Дополнительные свойства",
                     subtitle = "Параметры GeckoLib"
                 ) {
-                    ModelInspectorProperty(
+                    ModelInspectorScalarEditor(
+                        key = "${selectedBone.name}:bone:inflate",
                         label = "Bone Inflate",
-                        value = selectedBone.inflate.toString()
+                        value = selectedBone.inflate,
+                        onApply = { newValue ->
+                            onUpdateBoneState(
+                                selectedBone.name,
+                                selectedBone.pivot,
+                                selectedBone.rotation,
+                                newValue,
+                                selectedBone.mirror,
+                                selectedBone.reset
+                            )
+                        }
                     )
 
-                    ModelInspectorProperty(
+                    ModelInspectorBooleanEditor(
                         label = "Mirror UV",
-                        value = modelInspectorBoolean(selectedBone.mirror)
+                        checked = selectedBone.mirror,
+                        onCheckedChange = { checked ->
+                            onUpdateBoneState(
+                                selectedBone.name,
+                                selectedBone.pivot,
+                                selectedBone.rotation,
+                                selectedBone.inflate,
+                                checked,
+                                selectedBone.reset
+                            )
+                        }
                     )
 
-                    ModelInspectorProperty(
+                    ModelInspectorBooleanEditor(
                         label = "Reset",
-                        value = modelInspectorBoolean(selectedBone.reset)
+                        checked = selectedBone.reset,
+                        onCheckedChange = { checked ->
+                            onUpdateBoneState(
+                                selectedBone.name,
+                                selectedBone.pivot,
+                                selectedBone.rotation,
+                                selectedBone.inflate,
+                                selectedBone.mirror,
+                                checked
+                            )
+                        }
                     )
+
+                    OutlinedButton(
+                        onClick = {
+                            originalBone?.let { source ->
+                                onUpdateBoneState(
+                                    selectedBone.name,
+                                    selectedBone.pivot,
+                                    selectedBone.rotation,
+                                    source.inflate,
+                                    source.mirror,
+                                    source.reset
+                                )
+                            }
+                        },
+                        enabled = hasBonePropertiesChanges && originalBone != null,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(
+                            horizontal = 8.dp,
+                            vertical = 7.dp
+                        )
+                    ) {
+                        Text("Сбросить дополнительные свойства")
+                    }
                 }
 
                 Text(
@@ -1024,6 +1101,44 @@ private fun ModelInspectorMetric(
             value,
             color = StudioColors.Text,
             style = MaterialTheme.typography.bodySmall
+        )
+    }
+}
+
+@Composable
+private fun ModelInspectorBooleanEditor(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                StudioColors.Surface,
+                RoundedCornerShape(6.dp)
+            )
+            .border(
+                1.dp,
+                StudioColors.BorderSoft,
+                RoundedCornerShape(6.dp)
+            )
+            .padding(
+                horizontal = 9.dp,
+                vertical = 5.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            label,
+            color = StudioColors.Text,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.weight(1f)
+        )
+
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
         )
     }
 }
