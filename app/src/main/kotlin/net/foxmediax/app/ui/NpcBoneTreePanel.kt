@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -9,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -24,6 +24,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,8 +64,8 @@ fun NpcBoneTreePanel(
     onRemoveBone: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val hierarchyKey = bones.map {
-        it.name to it.parent
+    val hierarchyKey = remember(bones) {
+        bones.map { it.name to it.parent }
     }
 
     var collapsedBoneNames by remember(hierarchyKey) {
@@ -83,20 +84,24 @@ fun NpcBoneTreePanel(
         mutableStateOf("")
     }
 
-    val bonesByName = bones.associateBy {
-        it.name
+    var searchQuery by remember {
+        mutableStateOf("")
+    }
+
+    val bonesByName = remember(bones) {
+        bones.associateBy { it.name }
     }
 
     val selectedBone = bonesByName[selectedBoneName]
 
-    val treeRows = remember(
-        bones,
-        collapsedBoneNames
-    ) {
-        GeckoBoneTreeBuilder.flatten(
-            bones = bones,
-            collapsedBoneNames = collapsedBoneNames
-        )
+    val totalCubeCount = remember(bones) {
+        bones.sumOf { it.cubes.size }
+    }
+
+    val rootCount = remember(bones, bonesByName) {
+        bones.count { bone ->
+            bone.parent == null || bone.parent !in bonesByName
+        }
     }
 
     /*
@@ -124,6 +129,62 @@ fun NpcBoneTreePanel(
             collapsedBoneNames - expandedAncestors
     }
 
+    /*
+     * При активном поиске отображаем найденные кости
+     * вместе со всеми их родителями.
+     *
+     * Поэтому вложенный результат не теряется в дереве.
+     */
+    val treeRows = remember(
+        bones,
+        collapsedBoneNames,
+        searchQuery
+    ) {
+        val query = searchQuery.trim()
+
+        if (query.isBlank()) {
+            GeckoBoneTreeBuilder.flatten(
+                bones = bones,
+                collapsedBoneNames = collapsedBoneNames
+            )
+        } else {
+            val allRows = GeckoBoneTreeBuilder.flatten(
+                bones = bones,
+                collapsedBoneNames = emptySet()
+            )
+
+            val includedNames = mutableSetOf<String>()
+
+            val matchingBones = bones.filter { bone ->
+                bone.name.contains(query, ignoreCase = true) ||
+                        bone.parent.orEmpty().contains(
+                            query,
+                            ignoreCase = true
+                        ) ||
+                        bone.cubes.size.toString().contains(query)
+            }
+
+            matchingBones.forEach { bone ->
+                includedNames += bone.name
+
+                val visited = mutableSetOf<String>()
+                var parentName = bone.parent
+
+                while (
+                    parentName != null &&
+                    visited.add(parentName)
+                ) {
+                    includedNames += parentName
+                    parentName = bonesByName[parentName]?.parent
+                }
+            }
+
+            allRows.filter {
+                it.bone.name in includedNames
+            }
+        }
+    }
+
     val canAddBone = enabled &&
             bones.size < GeckoGeometryLoader.MAX_BONES
 
@@ -144,7 +205,7 @@ fun NpcBoneTreePanel(
                 rootBoneName = selectedBone.name
             )
 
-    val panelShape = RoundedCornerShape(8.dp)
+    val panelShape = RoundedCornerShape(10.dp)
 
     fun closeDialog() {
         dialogMode = null
@@ -162,6 +223,19 @@ fun NpcBoneTreePanel(
         dialogMode = mode
     }
 
+    fun expandAll() {
+        collapsedBoneNames = emptySet()
+    }
+
+    fun collapseAll() {
+        collapsedBoneNames = bones
+            .filter { bone ->
+                bones.any { it.parent == bone.name }
+            }
+            .map { it.name }
+            .toSet()
+    }
+
     Column(
         modifier = modifier
             .clip(panelShape)
@@ -171,22 +245,74 @@ fun NpcBoneTreePanel(
                 color = StudioColors.Border,
                 shape = panelShape
             )
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+            .padding(9.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        // -----------------------------------------------------
+        // HEADER
+        // -----------------------------------------------------
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = "ИЕРАРХИЯ",
-                color = StudioColors.Text,
-                style = MaterialTheme.typography.labelLarge
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "Скелет модели",
+                    color = StudioColors.Text,
+                    style = MaterialTheme.typography.titleSmall
+                )
+
+                Text(
+                    text = "Иерархия костей GeckoLib",
+                    color = StudioColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            Surface(
+                color = StudioColors.AccentSoft,
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text(
+                    text = bones.size.toString(),
+                    modifier = Modifier.padding(
+                        horizontal = 9.dp,
+                        vertical = 5.dp
+                    ),
+                    color = StudioColors.AccentHover,
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+
+        // -----------------------------------------------------
+        // STATISTICS
+        // -----------------------------------------------------
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            BoneStatistic(
+                title = "КОСТИ",
+                value = bones.size.toString(),
+                modifier = Modifier.weight(1f)
             )
 
-            Text(
-                text = "Костей: ${bones.size}",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall
+            BoneStatistic(
+                title = "КУБЫ",
+                value = totalCubeCount.toString(),
+                modifier = Modifier.weight(1f)
+            )
+
+            BoneStatistic(
+                title = "КОРНИ",
+                value = rootCount.toString(),
+                modifier = Modifier.weight(1f)
             )
         }
 
@@ -194,9 +320,19 @@ fun NpcBoneTreePanel(
             color = StudioColors.Border
         )
 
+        // -----------------------------------------------------
+        // STRUCTURE ACTIONS
+        // -----------------------------------------------------
+
+        Text(
+            text = "СТРУКТУРА",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Button(
                 onClick = {
@@ -214,7 +350,7 @@ fun NpcBoneTreePanel(
                 )
             ) {
                 Text(
-                    text = "Корень",
+                    "Корень",
                     style = MaterialTheme.typography.labelMedium
                 )
             }
@@ -236,7 +372,7 @@ fun NpcBoneTreePanel(
                 )
             ) {
                 Text(
-                    text = "Дочерняя",
+                    "+ Дочерняя",
                     style = MaterialTheme.typography.labelMedium
                 )
             }
@@ -244,7 +380,7 @@ fun NpcBoneTreePanel(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             OutlinedButton(
                 onClick = {
@@ -259,15 +395,16 @@ fun NpcBoneTreePanel(
                 enabled = canRename,
                 modifier = Modifier
                     .weight(1f)
-                    .height(36.dp),
+                    .height(34.dp),
                 contentPadding = PaddingValues(
                     horizontal = 4.dp,
-                    vertical = 2.dp
+                    vertical = 1.dp
                 )
             ) {
                 Text(
-                    text = "Имя",
-                    style = MaterialTheme.typography.labelMedium
+                    "Переименовать",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1
                 )
             }
 
@@ -281,15 +418,15 @@ fun NpcBoneTreePanel(
                 enabled = canReparent,
                 modifier = Modifier
                     .weight(1f)
-                    .height(36.dp),
+                    .height(34.dp),
                 contentPadding = PaddingValues(
                     horizontal = 4.dp,
-                    vertical = 2.dp
+                    vertical = 1.dp
                 )
             ) {
                 Text(
-                    text = "Родитель",
-                    style = MaterialTheme.typography.labelMedium
+                    "Родитель",
+                    style = MaterialTheme.typography.labelSmall
                 )
             }
         }
@@ -312,139 +449,256 @@ fun NpcBoneTreePanel(
         ) {
             Text(
                 text = "Удалить пустую ветку",
+                color = if (canRemove) {
+                    StudioColors.Error
+                } else {
+                    StudioColors.TextDisabled
+                },
                 style = MaterialTheme.typography.labelMedium
             )
         }
+
+        // -----------------------------------------------------
+        // SEARCH
+        // -----------------------------------------------------
 
         HorizontalDivider(
             color = StudioColors.Border
         )
 
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            if (treeRows.isEmpty()) {
+        Text(
+            text = "ПОИСК КОСТЕЙ",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = {
+                searchQuery = it
+            },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = {
                 Text(
-                    text = "В модели пока нет костей.",
-                    color = StudioColors.TextMuted,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(
-                        horizontal = 5.dp,
-                        vertical = 8.dp
-                    )
+                    "Название кости...",
+                    color = StudioColors.TextDisabled
                 )
-            }
-
-            treeRows.forEach { entry ->
-                val bone = entry.bone
-                val isSelected = bone.name == selectedBoneName
-                val isCollapsed = bone.name in collapsedBoneNames
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            start = (entry.depth * 12).dp
-                        )
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(
-                            if (isSelected) {
-                                StudioColors.AccentSoft
-                            } else {
-                                Color.Transparent
-                            }
-                        )
-                        .clickable(enabled = enabled) {
-                            onSelectBone(bone.name)
-                        }
-                        .padding(
-                            horizontal = 5.dp,
-                            vertical = 5.dp
-                        ),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = when {
-                            !entry.hasChildren -> "·"
-                            isCollapsed -> "▸"
-                            else -> "▾"
+            },
+            trailingIcon = {
+                if (searchQuery.isNotBlank()) {
+                    TextButton(
+                        onClick = {
+                            searchQuery = ""
                         },
-                        color = if (entry.hasChildren) {
-                            StudioColors.Text
-                        } else {
-                            StudioColors.TextMuted
-                        },
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clickable(
-                                enabled = enabled && entry.hasChildren
-                            ) {
-                                collapsedBoneNames =
-                                    if (isCollapsed) {
-                                        collapsedBoneNames - bone.name
-                                    } else {
-                                        collapsedBoneNames + bone.name
-                                    }
-                            },
-                        style = MaterialTheme.typography.labelMedium
-                    )
-
-                    Spacer(
-                        modifier = Modifier.width(3.dp)
-                    )
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                        contentPadding = PaddingValues(4.dp)
                     ) {
                         Text(
-                            text = bone.name,
-                            color = if (isSelected) {
-                                StudioColors.Text
-                            } else {
-                                StudioColors.TextMuted
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        Text(
-                            text = "${bone.cubes.size} куб. · ${
-                                bone.parent ?: "Корень"
-                            }",
-                            color = StudioColors.TextDisabled,
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            "Сброс",
+                            style = MaterialTheme.typography.labelSmall
                         )
                     }
                 }
             }
-        }
+        )
 
-        if (selectedBone != null) {
-            HorizontalDivider(
-                color = StudioColors.Border
+        // -----------------------------------------------------
+        // TREE TOOLBAR
+        // -----------------------------------------------------
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (searchQuery.isBlank()) {
+                    "ИЕРАРХИЯ"
+                } else {
+                    "РЕЗУЛЬТАТЫ"
+                },
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
             )
 
+            Spacer(Modifier.weight(1f))
+
             Text(
-                text = "Выбрана: ${selectedBone.name}",
+                "${treeRows.size}",
+                color = StudioColors.AccentHover,
+                style = MaterialTheme.typography.labelSmall
+            )
+
+            Spacer(Modifier.width(5.dp))
+
+            TextButton(
+                onClick = ::expandAll,
+                enabled = collapsedBoneNames.isNotEmpty() &&
+                        searchQuery.isBlank()
+            ) {
+                Text(
+                    "Развернуть",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+
+            TextButton(
+                onClick = ::collapseAll,
+                enabled = bones.isNotEmpty() &&
+                        collapsedBoneNames.size < bones.size &&
+                        searchQuery.isBlank()
+            ) {
+                Text(
+                    "Свернуть",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+
+        // -----------------------------------------------------
+        // TREE CONTENT
+        // -----------------------------------------------------
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(7.dp))
+                .background(StudioColors.Canvas)
+                .border(
+                    1.dp,
+                    StudioColors.BorderSoft,
+                    RoundedCornerShape(7.dp)
+                )
+                .padding(5.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (treeRows.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = if (bones.isEmpty()) {
+                            "Нет костей"
+                        } else {
+                            "Ничего не найдено"
+                        },
+                        color = StudioColors.Text,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+
+                    Text(
+                        text = if (bones.isEmpty()) {
+                            "Добавь корневую кость, чтобы начать."
+                        } else {
+                            "Измени поисковый запрос."
+                        },
+                        color = StudioColors.TextMuted,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
+            }
+
+            treeRows.forEach { entry ->
+                val bone = entry.bone
+
+                val isSelected = bone.name == selectedBoneName
+                val isCollapsed = bone.name in collapsedBoneNames
+
+                val directChildrenCount = bones.count {
+                    it.parent == bone.name
+                }
+
+                BoneTreeRow(
+                    bone = bone,
+                    depth = entry.depth,
+                    hasChildren = entry.hasChildren,
+                    directChildrenCount = directChildrenCount,
+                    selected = isSelected,
+                    collapsed = isCollapsed,
+                    enabled = enabled,
+                    onSelect = {
+                        onSelectBone(bone.name)
+                    },
+                    onToggleExpanded = {
+                        if (entry.hasChildren) {
+                            collapsedBoneNames =
+                                if (isCollapsed) {
+                                    collapsedBoneNames - bone.name
+                                } else {
+                                    collapsedBoneNames + bone.name
+                                }
+                        }
+                    }
+                )
+            }
+        }
+
+        // -----------------------------------------------------
+        // SELECTED BONE FOOTER
+        // -----------------------------------------------------
+
+        HorizontalDivider(
+            color = StudioColors.Border
+        )
+
+        if (selectedBone != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        StudioColors.AccentSoft.copy(alpha = 0.5f),
+                        RoundedCornerShape(7.dp)
+                    )
+                    .padding(9.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    "ВЫБРАННАЯ КОСТЬ",
+                    color = StudioColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
+
+                Text(
+                    selectedBone.name,
+                    color = StudioColors.AccentHover,
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    buildString {
+                        append("${selectedBone.cubes.size} куб.")
+
+                        selectedBone.parent?.let {
+                            append("  ·  Родитель: ")
+                            append(it)
+                        } ?: append("  ·  Корневая кость")
+                    },
+                    color = StudioColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        } else {
+            Text(
+                text = "Выбери кость в дереве.",
                 color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.labelSmall
             )
         }
     }
 
-    /*
-     * Создание и переименование костей.
-     */
+    // ---------------------------------------------------------
+    // ADD / RENAME DIALOG
+    // ---------------------------------------------------------
+
     if (
         dialogMode == BoneDialogMode.ADD_ROOT ||
         dialogMode == BoneDialogMode.ADD_CHILD ||
@@ -475,16 +729,20 @@ fun NpcBoneTreePanel(
             },
             text = {
                 Column(
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (mode == BoneDialogMode.ADD_CHILD) {
-                        Text(
-                            text = "Родитель: ${
-                                dialogTargetName ?: "не выбрана"
-                            }",
-                            color = StudioColors.TextMuted,
-                            style = MaterialTheme.typography.labelSmall
-                        )
+                        Surface(
+                            color = StudioColors.AccentSoft,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "Родитель: ${dialogTargetName ?: "не выбрана"}",
+                                modifier = Modifier.padding(8.dp),
+                                color = StudioColors.AccentHover,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
 
                     OutlinedTextField(
@@ -542,11 +800,10 @@ fun NpcBoneTreePanel(
         )
     }
 
-    /*
-     * Выбор нового родителя.
-     *
-     * Потомки текущей кости исключены из списка кандидатов.
-     */
+    // ---------------------------------------------------------
+    // REPARENT DIALOG
+    // ---------------------------------------------------------
+
     if (dialogMode == BoneDialogMode.REPARENT) {
         val target = bonesByName[dialogTargetName]
 
@@ -563,63 +820,73 @@ fun NpcBoneTreePanel(
             AlertDialog(
                 onDismissRequest = ::closeDialog,
                 title = {
-                    Text("Родитель кости ${target.name}")
+                    Text("Родитель кости")
                 },
                 text = {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp)
+                            .heightIn(max = 350.dp)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        TextButton(
+                        Text(
+                            text = target.name,
+                            color = StudioColors.AccentHover,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+
+                        Text(
+                            text = "Выбери новую родительскую кость или сделай эту кость корневой.",
+                            color = StudioColors.TextMuted,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
+                        HorizontalDivider(
+                            color = StudioColors.Border
+                        )
+
+                        BoneParentCandidate(
+                            title = "Сделать корневой",
+                            subtitle = "Без родительской кости",
+                            selected = target.parent == null,
+                            enabled = enabled && target.parent != null,
                             onClick = {
                                 onReparentBone(
                                     target.name,
                                     null
                                 )
                                 closeDialog()
-                            },
-                            enabled = enabled && target.parent != null,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "Сделать корневой",
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        HorizontalDivider(
-                            color = StudioColors.Border
+                            }
                         )
 
                         parentCandidates.forEach { candidate ->
-                            TextButton(
+                            BoneParentCandidate(
+                                title = candidate.name,
+                                subtitle = if (candidate.parent == null) {
+                                    "Корневая кость"
+                                } else {
+                                    "Родитель: ${candidate.parent}"
+                                },
+                                selected = target.parent == candidate.name,
+                                enabled = enabled &&
+                                        target.parent != candidate.name,
                                 onClick = {
                                     onReparentBone(
                                         target.name,
                                         candidate.name
                                     )
                                     closeDialog()
-                                },
-                                enabled = enabled &&
-                                        target.parent != candidate.name,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = if (
-                                        target.parent == candidate.name
-                                    ) {
-                                        "${candidate.name} · текущий"
-                                    } else {
-                                        candidate.name
-                                    },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                                }
+                            )
+                        }
+
+                        if (parentCandidates.isEmpty() && target.parent == null) {
+                            Text(
+                                "Нет доступных родителей.",
+                                color = StudioColors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
                         }
                     }
                 },
@@ -634,25 +901,29 @@ fun NpcBoneTreePanel(
         }
     }
 
-    /*
-     * Удаление доступно только для пустой конечной кости.
-     */
-    /*
- * Удаление пустой ветки вместе со всеми потомками.
- */
+    // ---------------------------------------------------------
+    // REMOVE BRANCH DIALOG
+    // ---------------------------------------------------------
+
     if (dialogMode == BoneDialogMode.REMOVE) {
         val target = bonesByName[dialogTargetName]
 
         if (target != null) {
+            val canRemoveTarget =
+                enabled &&
+                        GeckoGeometryEmptyBranchEditor.canRemoveEmptyBranch(
+                            bones = bones,
+                            rootBoneName = target.name
+                        )
+
             val branchNames = GeckoGeometryEmptyBranchEditor.branchBoneNames(
                 bones = bones,
                 rootBoneName = target.name
             )
 
-            val branchCount = if (branchNames.size == 1) {
-                "1 кость"
-            } else {
-                "${branchNames.size} костей"
+            val branchCountLabel = when (branchNames.size) {
+                1 -> "1 кость"
+                else -> "${branchNames.size} костей"
             }
 
             AlertDialog(
@@ -661,16 +932,51 @@ fun NpcBoneTreePanel(
                     Text("Удалить ветку?")
                 },
                 text = {
-                    Text(
-                        "Будет удалена ветка «${target.name}» " +
-                                "($branchCount), включая всех потомков.\n\n" +
-                                "У костей этой ветки нет кубов. " +
-                                "Остальные ветки и их содержимое останутся без изменений."
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Будет удалена ветка «${target.name}».",
+                            color = StudioColors.Text,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+
+                        Surface(
+                            color = StudioColors.Error.copy(alpha = 0.10f),
+                            shape = RoundedCornerShape(7.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    branchCountLabel,
+                                    color = StudioColors.Error,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+
+                                Text(
+                                    "В ветку входят все дочерние кости. Удаление возможно только для ветки без кубов.",
+                                    color = StudioColors.TextMuted,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+
+                        if (!canRemoveTarget) {
+                            Text(
+                                "Эту ветку нельзя удалить: в ней есть кубы или нарушена структура.",
+                                color = StudioColors.Warning,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                    }
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = enabled && canRemove,
+                        enabled = canRemoveTarget,
                         onClick = {
                             onRemoveBone(target.name)
                             closeDialog()
@@ -678,7 +984,11 @@ fun NpcBoneTreePanel(
                     ) {
                         Text(
                             text = "Удалить ветку",
-                            color = StudioColors.Error
+                            color = if (canRemoveTarget) {
+                                StudioColors.Error
+                            } else {
+                                StudioColors.TextDisabled
+                            }
                         )
                     }
                 },
@@ -689,6 +999,267 @@ fun NpcBoneTreePanel(
                         Text("Отмена")
                     }
                 }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoneTreeRow(
+    bone: GeckoGeometryLoader.Bone,
+    depth: Int,
+    hasChildren: Boolean,
+    directChildrenCount: Int,
+    selected: Boolean,
+    collapsed: Boolean,
+    enabled: Boolean,
+    onSelect: () -> Unit,
+    onToggleExpanded: () -> Unit
+) {
+    val shape = RoundedCornerShape(6.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = (depth * 12).dp
+            )
+            .clip(shape)
+            .background(
+                if (selected) {
+                    StudioColors.AccentSoft
+                } else {
+                    Color.Transparent
+                }
+            )
+            .border(
+                width = if (selected) 1.dp else 0.dp,
+                color = if (selected) {
+                    StudioColors.Accent.copy(alpha = 0.55f)
+                } else {
+                    Color.Transparent
+                },
+                shape = shape
+            )
+            .clickable(
+                enabled = enabled,
+                onClick = onSelect
+            )
+            .padding(
+                horizontal = 5.dp,
+                vertical = 6.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Expand / collapse.
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(
+                    if (hasChildren) {
+                        StudioColors.SurfaceAlt
+                    } else {
+                        Color.Transparent
+                    }
+                )
+                .clickable(
+                    enabled = enabled && hasChildren,
+                    onClick = onToggleExpanded
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = when {
+                    !hasChildren -> "·"
+                    collapsed -> "›"
+                    else -> "⌄"
+                },
+                color = if (hasChildren) {
+                    StudioColors.AccentHover
+                } else {
+                    StudioColors.TextDisabled
+                },
+                style = MaterialTheme.typography.titleSmall
+            )
+        }
+
+        Spacer(
+            modifier = Modifier.width(4.dp)
+        )
+
+        // Bone type marker.
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .background(
+                    if (selected) {
+                        StudioColors.AccentHover
+                    } else if (hasChildren) {
+                        StudioColors.Accent.copy(alpha = 0.75f)
+                    } else {
+                        StudioColors.TextDisabled
+                    },
+                    RoundedCornerShape(50)
+                )
+        )
+
+        Spacer(
+            modifier = Modifier.width(7.dp)
+        )
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = bone.name,
+                color = if (selected) {
+                    StudioColors.AccentHover
+                } else {
+                    StudioColors.Text
+                },
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Text(
+                text = buildString {
+                    append("${bone.cubes.size} куб.")
+
+                    if (directChildrenCount > 0) {
+                        append("  ·  ")
+                        append("$directChildrenCount доч.")
+                    }
+                },
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1
+            )
+        }
+
+        if (selected) {
+            Spacer(Modifier.width(4.dp))
+
+            Surface(
+                color = StudioColors.Accent.copy(alpha = 0.16f),
+                shape = RoundedCornerShape(4.dp)
+            ) {
+                Text(
+                    "АКТИВНА",
+                    modifier = Modifier.padding(
+                        horizontal = 5.dp,
+                        vertical = 3.dp
+                    ),
+                    color = StudioColors.AccentHover,
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoneStatistic(
+    title: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = StudioColors.SurfaceAlt,
+        shape = RoundedCornerShape(7.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            StudioColors.BorderSoft
+        )
+    ) {
+        Column(
+            modifier = Modifier.padding(
+                horizontal = 7.dp,
+                vertical = 7.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                title,
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+
+            Text(
+                value,
+                color = StudioColors.Text,
+                style = MaterialTheme.typography.titleSmall
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoneParentCandidate(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val shape = RoundedCornerShape(7.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                if (selected) {
+                    StudioColors.AccentSoft
+                } else {
+                    StudioColors.SurfaceAlt
+                }
+            )
+            .border(
+                width = 1.dp,
+                color = if (selected) {
+                    StudioColors.Accent.copy(alpha = 0.6f)
+                } else {
+                    StudioColors.BorderSoft
+                },
+                shape = shape
+            )
+            .clickable(
+                enabled = enabled,
+                onClick = onClick
+            )
+            .padding(9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                title,
+                color = if (selected) {
+                    StudioColors.AccentHover
+                } else {
+                    StudioColors.Text
+                },
+                style = MaterialTheme.typography.labelMedium
+            )
+
+            Text(
+                subtitle,
+                color = StudioColors.TextMuted,
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+
+        if (selected) {
+            Text(
+                "ТЕКУЩИЙ",
+                color = StudioColors.AccentHover,
+                style = MaterialTheme.typography.labelSmall
             )
         }
     }
