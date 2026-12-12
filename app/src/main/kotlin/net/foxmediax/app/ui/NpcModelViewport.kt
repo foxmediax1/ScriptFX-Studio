@@ -7,9 +7,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -366,62 +364,24 @@ fun NpcModelViewport(
             )
             .padding(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = geometry?.description?.identifier
-                    ?: "3D предпросмотр",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall,
-                modifier = Modifier.weight(1f)
-            )
+        NpcModelViewportHeader(
+            identifier = geometry?.description?.identifier
+                ?: "3D предпросмотр",
+            boneCount = geometry?.bones?.size ?: 0,
+            cubeCount = transformedCubes.size,
+            selectedCubeCount = selectedCubeIndices.size,
+            textureLoaded = textureState.image != null,
+            textureLoading = textureState.loading,
+            textureError = textureState.isError
+        )
 
-            Text(
-                text = "${transformedCubes.size} куб.",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(
-                enabled = selectedCubeIndex != null,
-                onClick = {
-                    gizmoMode = Mode.MOVE
-                }
-            ) {
-                Text(
-                    "Перемещение",
-                    color = if (gizmoMode == Mode.MOVE) {
-                        StudioColors.AccentHover
-                    } else {
-                        StudioColors.TextMuted
-                    }
-                )
+        NpcModelTransformToolbar(
+            mode = gizmoMode,
+            hasSelection = selectedCubeIndex != null,
+            onModeSelected = { selectedMode ->
+                gizmoMode = selectedMode
             }
-
-            TextButton(
-                enabled = selectedCubeIndex != null,
-                onClick = {
-                    gizmoMode = Mode.ROTATE
-                }
-            ) {
-                Text(
-                    "Вращение",
-                    color = if (gizmoMode == Mode.ROTATE) {
-                        StudioColors.AccentHover
-                    } else {
-                        StudioColors.TextMuted
-                    }
-                )
-            }
-        }
+        )
 
         Box(
             modifier = Modifier
@@ -755,59 +715,19 @@ fun NpcModelViewport(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                "−",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelLarge
-            )
-
-            Slider(
-                value = zoom,
-                onValueChange = {
-                    zoom = it
-                },
-                valueRange = 0.35f..3.5f,
-                modifier = Modifier.weight(1f)
-            )
-
-            Text(
-                "+",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelLarge
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = when (gizmoMode) {
-                    Mode.MOVE ->
-                        "Перетащи стрелку X, Y или Z для перемещения"
-
-                    Mode.ROTATE ->
-                        "Перетащи кольцо X, Y или Z для вращения"
-                },
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall
-            )
-
-            TextButton(
-                onClick = {
-                    yaw = -35f
-                    pitch = -15f
-                    zoom = 1f
-                }
-            ) {
-                Text("Сброс камеры")
+        NpcModelViewportFooter(
+            zoom = zoom,
+            mode = gizmoMode,
+            hasSelection = selectedCubeIndex != null,
+            onZoomChange = { newZoom ->
+                zoom = newZoom
+            },
+            onResetCamera = {
+                yaw = -35f
+                pitch = -15f
+                zoom = 1f
             }
-        }
+        )
     }
 }
 
