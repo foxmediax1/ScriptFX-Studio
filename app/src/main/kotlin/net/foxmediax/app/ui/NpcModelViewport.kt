@@ -726,8 +726,13 @@ fun NpcModelViewport(
                 yaw = -35f
                 pitch = -15f
                 zoom = 1f
+            },
+            onCameraPreset = { preset ->
+                yaw = preset.yaw
+                pitch = preset.pitch
             }
         )
+
     }
 }
 
