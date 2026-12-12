@@ -1,4 +1,3 @@
-
 package net.foxmediax.app.npc
 
 import kotlinx.serialization.json.Json
@@ -770,8 +769,8 @@ object GeckoGeometryBoneStructureExporter {
      * Проверяет семантическое равенство загруженного результата
      * и изменённой модели.
      *
-     * sourceName и sourceIndex являются временной внутренней
-     * информацией редактора и после сохранения назначаются заново.
+     * sourceName, sourceIndex и sourceMirror являются временной
+     * внутренней информацией редактора и не влияют на геометрию.
      */
     private fun verifyResult(
         sourceJson: String,
@@ -804,7 +803,8 @@ object GeckoGeometryBoneStructureExporter {
                         sourceName = null,
                         cubes = bone.cubes.map { cube ->
                             cube.copy(
-                                sourceIndex = null
+                                sourceIndex = null,
+                                sourceMirror = null
                             )
                         }
                     )
