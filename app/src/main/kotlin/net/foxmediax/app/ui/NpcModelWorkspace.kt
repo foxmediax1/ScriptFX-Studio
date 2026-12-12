@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -437,21 +438,42 @@ fun NpcModelWorkspace(
         }
     }
 
-    fun updateBoneTransform(
+    /**
+     * Обновляет все редактируемые свойства выбранной кости.
+     *
+     * Изменения Pivot, Rotation, Inflate, Mirror UV и Reset
+     * объединяются в одну операцию истории.
+     */
+    fun updateBoneState(
         boneName: String,
         pivot: GeckoGeometryLoader.Vec3,
-        rotation: GeckoGeometryLoader.Vec3?
+        rotation: GeckoGeometryLoader.Vec3?,
+        inflate: Float,
+        mirror: Boolean,
+        reset: Boolean
     ) {
+        if (isSavingModel) {
+            return
+        }
+
         val current = editableGeometry ?: return
 
-        commitGeometry(
-            GeckoGeometryEditor.updateBoneTransform(
-                geometry = current,
-                boneName = boneName,
-                pivot = pivot,
-                rotation = rotation
-            )
+        val updatedTransform = GeckoGeometryEditor.updateBoneTransform(
+            geometry = current,
+            boneName = boneName,
+            pivot = pivot,
+            rotation = rotation
         )
+
+        val updatedGeometry = GeckoGeometryEditor.updateBoneProperties(
+            geometry = updatedTransform,
+            boneName = boneName,
+            inflate = inflate,
+            mirror = mirror,
+            reset = reset
+        )
+
+        commitGeometry(updatedGeometry)
     }
 
     /**
@@ -1379,7 +1401,7 @@ fun NpcModelWorkspace(
                 onToggleCubeSelection = ::toggleCubeSelection,
                 onSelectAllCubes = ::selectAllCubes,
                 onClearCubeSelection = ::clearCubeSelection,
-                onUpdateTransform = ::updateBoneTransform,
+                onUpdateBoneState = ::updateBoneState,
                 onRestoreTransform = ::restoreBoneTransform,
                 onUpdateCube = ::updateCube,
                 onUpdateCubeUv = ::updateCubeUv,
