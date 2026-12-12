@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.ui
 
 import androidx.compose.foundation.background
@@ -18,6 +19,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import net.foxmediax.app.npc.NpcViewportGizmo
 import kotlin.math.roundToInt
+
+enum class NpcViewportCameraPreset(
+    val title: String,
+    val symbol: String,
+    val yaw: Float,
+    val pitch: Float
+) {
+    FRONT("Спереди", "▣", 0f, 0f),
+    BACK("Сзади", "▣", 180f, 0f),
+    LEFT("Слева", "◧", -90f, 0f),
+    RIGHT("Справа", "◨", 90f, 0f),
+    TOP("Сверху", "⌃", 0f, -82f),
+    BOTTOM("Снизу", "⌄", 0f, 82f),
+    ISOMETRIC("Изометрия", "◇", -35f, -15f)
+}
 
 @Composable
 fun NpcModelViewportHeader(
@@ -47,19 +63,9 @@ fun NpcModelViewportHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                StudioColors.PanelRaised,
-                RoundedCornerShape(8.dp)
-            )
-            .border(
-                1.dp,
-                StudioColors.BorderSoft,
-                RoundedCornerShape(8.dp)
-            )
-            .padding(
-                horizontal = 11.dp,
-                vertical = 9.dp
-            ),
+            .background(StudioColors.PanelRaised, RoundedCornerShape(8.dp))
+            .border(1.dp, StudioColors.BorderSoft, RoundedCornerShape(8.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -72,14 +78,12 @@ fun NpcModelViewportHeader(
                 color = StudioColors.Accent,
                 style = MaterialTheme.typography.labelSmall
             )
-
             Text(
                 identifier,
                 color = StudioColors.Text,
                 style = MaterialTheme.typography.titleSmall,
                 maxLines = 1
             )
-
             Text(
                 "$boneCount костей  ·  $cubeCount кубов",
                 color = StudioColors.TextMuted,
@@ -91,15 +95,12 @@ fun NpcModelViewportHeader(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            ViewportStatusPill(
-                text = textureLabel,
-                color = textureColor
-            )
+            ViewportStatusPill(textureLabel, textureColor)
 
             if (selectedCubeCount > 0) {
                 ViewportStatusPill(
-                    text = "Выделено: $selectedCubeCount",
-                    color = StudioColors.AccentHover
+                    "Выделено: $selectedCubeCount",
+                    StudioColors.AccentHover
                 )
             }
         }
@@ -116,19 +117,9 @@ private fun ViewportStatusPill(
         color = color,
         style = MaterialTheme.typography.labelSmall,
         modifier = Modifier
-            .background(
-                StudioColors.Surface,
-                RoundedCornerShape(5.dp)
-            )
-            .border(
-                1.dp,
-                StudioColors.BorderSoft,
-                RoundedCornerShape(5.dp)
-            )
-            .padding(
-                horizontal = 7.dp,
-                vertical = 4.dp
-            )
+            .background(StudioColors.Surface, RoundedCornerShape(5.dp))
+            .border(1.dp, StudioColors.BorderSoft, RoundedCornerShape(5.dp))
+            .padding(horizontal = 7.dp, vertical = 4.dp)
     )
 }
 
@@ -142,15 +133,8 @@ fun NpcModelTransformToolbar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                StudioColors.Surface,
-                RoundedCornerShape(8.dp)
-            )
-            .border(
-                1.dp,
-                StudioColors.BorderSoft,
-                RoundedCornerShape(8.dp)
-            )
+            .background(StudioColors.Surface, RoundedCornerShape(8.dp))
+            .border(1.dp, StudioColors.BorderSoft, RoundedCornerShape(8.dp))
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -162,9 +146,7 @@ fun NpcModelTransformToolbar(
             selected = mode == NpcViewportGizmo.Mode.MOVE,
             enabled = hasSelection,
             modifier = Modifier.weight(1f),
-            onClick = {
-                onModeSelected(NpcViewportGizmo.Mode.MOVE)
-            }
+            onClick = { onModeSelected(NpcViewportGizmo.Mode.MOVE) }
         )
 
         ViewportToolButton(
@@ -174,9 +156,7 @@ fun NpcModelTransformToolbar(
             selected = mode == NpcViewportGizmo.Mode.ROTATE,
             enabled = hasSelection,
             modifier = Modifier.weight(1f),
-            onClick = {
-                onModeSelected(NpcViewportGizmo.Mode.ROTATE)
-            }
+            onClick = { onModeSelected(NpcViewportGizmo.Mode.ROTATE) }
         )
     }
 }
@@ -213,15 +193,8 @@ private fun ViewportToolButton(
         onClick = onClick,
         enabled = enabled,
         modifier = modifier
-            .background(
-                backgroundColor,
-                RoundedCornerShape(6.dp)
-            )
-            .border(
-                1.dp,
-                borderColor,
-                RoundedCornerShape(6.dp)
-            ),
+            .background(backgroundColor, RoundedCornerShape(6.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(6.dp)),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(
             horizontal = 5.dp,
             vertical = 7.dp
@@ -236,16 +209,12 @@ private fun ViewportToolButton(
                 color = foregroundColor,
                 style = MaterialTheme.typography.titleMedium
             )
-
-            Column(
-                verticalArrangement = Arrangement.spacedBy(1.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     title,
                     color = foregroundColor,
                     style = MaterialTheme.typography.labelMedium
                 )
-
                 Text(
                     description,
                     color = StudioColors.TextMuted,
@@ -263,12 +232,67 @@ fun NpcModelViewportFooter(
     hasSelection: Boolean,
     onZoomChange: (Float) -> Unit,
     onResetCamera: () -> Unit,
+    onCameraPreset: (NpcViewportCameraPreset) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        Text(
+            "РАКУРС КАМЕРЫ",
+            color = StudioColors.TextMuted,
+            style = MaterialTheme.typography.labelSmall
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            NpcViewportCameraPreset.entries.forEach { preset ->
+                TextButton(
+                    onClick = { onCameraPreset(preset) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .background(
+                            if (preset == NpcViewportCameraPreset.ISOMETRIC) {
+                                StudioColors.AccentSoft
+                            } else {
+                                StudioColors.Surface
+                            },
+                            RoundedCornerShape(5.dp)
+                        )
+                        .border(
+                            1.dp,
+                            StudioColors.BorderSoft,
+                            RoundedCornerShape(5.dp)
+                        ),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        horizontal = 2.dp,
+                        vertical = 4.dp
+                    )
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        Text(
+                            preset.symbol,
+                            color = StudioColors.AccentHover,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Text(
+                            preset.title,
+                            color = StudioColors.TextMuted,
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -276,9 +300,7 @@ fun NpcModelViewportFooter(
         ) {
             TextButton(
                 onClick = {
-                    onZoomChange(
-                        (zoom - 0.1f).coerceIn(0.35f, 3.5f)
-                    )
+                    onZoomChange((zoom - 0.1f).coerceIn(0.35f, 3.5f))
                 },
                 enabled = zoom > 0.35f,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -302,9 +324,7 @@ fun NpcModelViewportFooter(
 
             TextButton(
                 onClick = {
-                    onZoomChange(
-                        (zoom + 0.1f).coerceIn(0.35f, 3.5f)
-                    )
+                    onZoomChange((zoom + 0.1f).coerceIn(0.35f, 3.5f))
                 },
                 enabled = zoom < 3.5f,
                 contentPadding = androidx.compose.foundation.layout.PaddingValues(
@@ -334,10 +354,8 @@ fun NpcModelViewportFooter(
                 text = when {
                     !hasSelection ->
                         "Выбери куб для работы с манипулятором"
-
                     mode == NpcViewportGizmo.Mode.MOVE ->
                         "Перетаскивай оси X, Y, Z для перемещения"
-
                     else ->
                         "Перетаскивай кольца X, Y, Z для вращения"
                 },
