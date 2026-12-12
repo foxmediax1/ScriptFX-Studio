@@ -1,6 +1,6 @@
-
 package net.foxmediax.app.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,6 +57,10 @@ fun NpcsPane(projectRoot: File) {
 
     var statusColor by remember {
         mutableStateOf(StudioColors.TextMuted)
+    }
+
+    var propertyTab by remember {
+        mutableStateOf(NpcPropertyTab.GENERAL)
     }
 
     var assets by remember(projectRoot) {
@@ -608,298 +612,395 @@ fun NpcsPane(projectRoot: File) {
             }
         }
 
-        // RIGHT: PROPERTIES
-        Column(
+        // RIGHT: TAB-BASED NPC INSPECTOR
+        Surface(
             modifier = Modifier
                 .width(330.dp)
-                .fillMaxHeight()
-                .background(
-                    StudioColors.Surface,
-                    RoundedCornerShape(10.dp)
-                )
-                .border(
-                    1.dp,
-                    StudioColors.Border,
-                    RoundedCornerShape(10.dp)
-                )
-                .padding(12.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
+                .fillMaxHeight(),
+            color = StudioColors.Panel,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, StudioColors.Border)
         ) {
-            Text(
-                "Свойства NPC",
-                color = StudioColors.Text,
-                style = MaterialTheme.typography.titleMedium
-            )
-
-            EditorField(
-                "ID",
-                definition.id,
-                enabled = isNew
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp)
             ) {
-                definition = definition.copy(
-                    id = it.lowercase().replace(" ", "_")
+                Text(
+                    "Свойства NPC",
+                    color = StudioColors.Text,
+                    style = MaterialTheme.typography.titleMedium
                 )
-            }
 
-            EditorField(
-                "Имя NPC",
-                definition.displayName
-            ) {
-                definition = definition.copy(displayName = it)
-            }
+                Text(
+                    "Параметры выбранного персонажа",
+                    color = StudioColors.TextMuted,
+                    style = MaterialTheme.typography.labelSmall
+                )
 
-            Text(
-                "Модель",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall
-            )
+                Spacer(Modifier.height(12.dp))
 
-            OutlinedTextField(
-                value = definition.model,
-                onValueChange = {
-                    definition = definition.copy(model = it)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-
-            Text(
-                "Текстура",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall
-            )
-
-            OutlinedTextField(
-                value = definition.texture,
-                onValueChange = {
-                    definition = definition.copy(texture = it)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-
-            Text(
-                "Анимация",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall
-            )
-
-            OutlinedTextField(
-                value = definition.animation,
-                onValueChange = {
-                    definition = definition.copy(animation = it)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true
-            )
-
-            Text(
-                "Модель-пресет",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall
-            )
-
-            NpcModelPreset.entries.forEach { preset ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            definition = definition.copy(
-                                model = preset.model,
-                                texture = preset.texture,
-                                animation = preset.animation
+                        .background(
+                            StudioColors.SurfaceAlt,
+                            RoundedCornerShape(8.dp)
+                        )
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    NpcPropertyTab.entries.forEach { tab ->
+                        val selected = propertyTab == tab
+
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .background(
+                                    if (selected) StudioColors.AccentSoft
+                                    else Color.Transparent,
+                                    RoundedCornerShape(6.dp)
+                                )
+                                .clickable {
+                                    propertyTab = tab
+                                }
+                                .padding(
+                                    horizontal = 4.dp,
+                                    vertical = 9.dp
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                tab.label,
+                                color = if (selected) {
+                                    StudioColors.AccentHover
+                                } else {
+                                    StudioColors.TextMuted
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
                             )
                         }
-                        .padding(vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = definition.model == preset.model,
-                        onClick = {
-                            definition = definition.copy(
-                                model = preset.model,
-                                texture = preset.texture,
-                                animation = preset.animation
-                            )
-                        }
-                    )
-
-                    Text(
-                        preset.label,
-                        color = StudioColors.Text,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-
-            HorizontalDivider(color = StudioColors.Border)
-
-            Text(
-                "Поведение",
-                color = StudioColors.Text,
-                style = MaterialTheme.typography.titleSmall
-            )
-
-            Text(
-                "Режим",
-                color = StudioColors.TextMuted,
-                style = MaterialTheme.typography.labelSmall
-            )
-
-            NpcMode.entries.forEach { mode ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            definition = definition.copy(defaultMode = mode.id)
-                        },
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    RadioButton(
-                        selected = definition.defaultMode == mode.id,
-                        onClick = {
-                            definition = definition.copy(defaultMode = mode.id)
-                        }
-                    )
-
-                    Text(
-                        mode.label,
-                        color = StudioColors.Text,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-
-            EditorField(
-                "Анимация по умолчанию",
-                definition.defaultAnim
-            ) {
-                definition = definition.copy(defaultAnim = it)
-            }
-
-            EditorField(
-                "Клавиша взаимодействия",
-                definition.interactKey
-            ) {
-                definition = definition.copy(interactKey = it)
-            }
-
-            EditorField(
-                "Сценарий взаимодействия",
-                definition.onInteractScript
-            ) {
-                definition = definition.copy(onInteractScript = it)
-            }
-
-            EditorField(
-                "Здоровье",
-                definition.maxHealth.toString()
-            ) {
-                it.toFloatOrNull()?.let { value ->
-                    definition = definition.copy(maxHealth = value)
-                }
-            }
-
-            EditorField(
-                "Скорость",
-                definition.speed.toString()
-            ) {
-                it.toFloatOrNull()?.let { value ->
-                    definition = definition.copy(speed = value)
-                }
-            }
-
-            HorizontalDivider(color = StudioColors.Border)
-
-            Text(
-                "Физика и отображение",
-                color = StudioColors.Text,
-                style = MaterialTheme.typography.titleSmall
-            )
-
-            NpcToggle(
-                "Неуязвимость",
-                definition.invulnerable
-            ) {
-                definition = definition.copy(invulnerable = it)
-            }
-
-            NpcToggle(
-                "Смотрит на игрока",
-                definition.lookAtPlayer
-            ) {
-                definition = definition.copy(lookAtPlayer = it)
-            }
-
-            NpcToggle(
-                "Гравитация",
-                definition.gravity
-            ) {
-                definition = definition.copy(gravity = it)
-            }
-
-            NpcToggle(
-                "Столкновения",
-                definition.collide
-            ) {
-                definition = definition.copy(collide = it)
-            }
-
-            NpcToggle(
-                "Отображать имя",
-                definition.nametag
-            ) {
-                definition = definition.copy(nametag = it)
-            }
-
-            NpcToggle(
-                "Без звуков",
-                definition.silent
-            ) {
-                definition = definition.copy(silent = it)
-            }
-
-            HorizontalDivider(color = StudioColors.Border)
-
-            if (assetIssues.isNotEmpty()) {
-                Text(
-                    "Проблемы ресурсов",
-                    color = StudioColors.Warning,
-                    style = MaterialTheme.typography.titleSmall
-                )
-
-                assetIssues.forEach { issue ->
-                    Text(
-                        "• $issue",
-                        color = StudioColors.Warning,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            } else {
-                Text(
-                    "Ресурсы проверены",
-                    color = StudioColors.Success,
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Button(
-                    onClick = ::saveNpc,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Сохранить")
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        showDeleteDialog = true
                     }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(9.dp)
                 ) {
-                    Text(if (isNew) "Отмена" else "Удалить")
+                    when (propertyTab) {
+                        NpcPropertyTab.GENERAL -> {
+                            Text(
+                                "ОСНОВНОЕ",
+                                color = StudioColors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+
+                            EditorField(
+                                "ID",
+                                definition.id,
+                                enabled = isNew
+                            ) {
+                                definition = definition.copy(
+                                    id = it.lowercase().replace(" ", "_")
+                                )
+                            }
+
+                            EditorField(
+                                "Имя NPC",
+                                definition.displayName
+                            ) {
+                                definition = definition.copy(displayName = it)
+                            }
+
+                            HorizontalDivider(color = StudioColors.Border)
+
+                            Text(
+                                "РЕСУРСЫ",
+                                color = StudioColors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+
+                            EditorField(
+                                "Модель",
+                                definition.model
+                            ) {
+                                definition = definition.copy(model = it)
+                            }
+
+                            EditorField(
+                                "Текстура",
+                                definition.texture
+                            ) {
+                                definition = definition.copy(texture = it)
+                            }
+
+                            EditorField(
+                                "Анимация",
+                                definition.animation
+                            ) {
+                                definition = definition.copy(animation = it)
+                            }
+
+                            HorizontalDivider(color = StudioColors.Border)
+
+                            Text(
+                                "ПРЕСЕТ МОДЕЛИ",
+                                color = StudioColors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+
+                            NpcModelPreset.entries.forEach { preset ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (definition.model == preset.model) {
+                                                StudioColors.AccentSoft
+                                            } else {
+                                                Color.Transparent
+                                            },
+                                            RoundedCornerShape(7.dp)
+                                        )
+                                        .clickable {
+                                            definition = definition.copy(
+                                                model = preset.model,
+                                                texture = preset.texture,
+                                                animation = preset.animation
+                                            )
+                                        }
+                                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = definition.model == preset.model,
+                                        onClick = {
+                                            definition = definition.copy(
+                                                model = preset.model,
+                                                texture = preset.texture,
+                                                animation = preset.animation
+                                            )
+                                        }
+                                    )
+
+                                    Text(
+                                        preset.label,
+                                        color = StudioColors.Text,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+
+                        NpcPropertyTab.BEHAVIOR -> {
+                            Text(
+                                "ПОВЕДЕНИЕ",
+                                color = StudioColors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+
+                            Text(
+                                "Режим",
+                                color = StudioColors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+
+                            NpcMode.entries.forEach { mode ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            definition = definition.copy(defaultMode = mode.id)
+                                        }
+                                        .padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = definition.defaultMode == mode.id,
+                                        onClick = {
+                                            definition = definition.copy(defaultMode = mode.id)
+                                        }
+                                    )
+
+                                    Text(
+                                        mode.label,
+                                        color = StudioColors.Text,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+
+                            HorizontalDivider(color = StudioColors.Border)
+
+                            EditorField(
+                                "Анимация по умолчанию",
+                                definition.defaultAnim
+                            ) {
+                                definition = definition.copy(defaultAnim = it)
+                            }
+
+                            EditorField(
+                                "Клавиша взаимодействия",
+                                definition.interactKey
+                            ) {
+                                definition = definition.copy(interactKey = it)
+                            }
+
+                            EditorField(
+                                "Сценарий взаимодействия",
+                                definition.onInteractScript
+                            ) {
+                                definition = definition.copy(onInteractScript = it)
+                            }
+
+                            EditorField(
+                                "Здоровье",
+                                definition.maxHealth.toString()
+                            ) {
+                                it.toFloatOrNull()?.let { value ->
+                                    definition = definition.copy(maxHealth = value)
+                                }
+                            }
+
+                            EditorField(
+                                "Скорость",
+                                definition.speed.toString()
+                            ) {
+                                it.toFloatOrNull()?.let { value ->
+                                    definition = definition.copy(speed = value)
+                                }
+                            }
+                        }
+
+                        NpcPropertyTab.DISPLAY -> {
+                            Text(
+                                "ФИЗИКА И ОТОБРАЖЕНИЕ",
+                                color = StudioColors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+
+                            NpcToggle(
+                                "Неуязвимость",
+                                definition.invulnerable
+                            ) {
+                                definition = definition.copy(invulnerable = it)
+                            }
+
+                            NpcToggle(
+                                "Смотрит на игрока",
+                                definition.lookAtPlayer
+                            ) {
+                                definition = definition.copy(lookAtPlayer = it)
+                            }
+
+                            NpcToggle(
+                                "Гравитация",
+                                definition.gravity
+                            ) {
+                                definition = definition.copy(gravity = it)
+                            }
+
+                            NpcToggle(
+                                "Столкновения",
+                                definition.collide
+                            ) {
+                                definition = definition.copy(collide = it)
+                            }
+
+                            NpcToggle(
+                                "Отображать имя",
+                                definition.nametag
+                            ) {
+                                definition = definition.copy(nametag = it)
+                            }
+
+                            NpcToggle(
+                                "Без звуков",
+                                definition.silent
+                            ) {
+                                definition = definition.copy(silent = it)
+                            }
+
+                            HorizontalDivider(color = StudioColors.Border)
+
+                            Text(
+                                "ПРОВЕРКА РЕСУРСОВ",
+                                color = StudioColors.TextMuted,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+
+                            if (assetIssues.isNotEmpty()) {
+                                assetIssues.forEach { issue ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                StudioColors.Warning.copy(alpha = 0.09f),
+                                                RoundedCornerShape(7.dp)
+                                            )
+                                            .padding(8.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Text(
+                                            "!",
+                                            color = StudioColors.Warning,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+
+                                        Spacer(Modifier.width(7.dp))
+
+                                        Text(
+                                            issue,
+                                            color = StudioColors.Warning,
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                    }
+                                }
+                            } else {
+                                Surface(
+                                    color = StudioColors.Success.copy(alpha = 0.10f),
+                                    shape = RoundedCornerShape(7.dp)
+                                ) {
+                                    Text(
+                                        "Ресурсы NPC проверены.",
+                                        modifier = Modifier.padding(9.dp),
+                                        color = StudioColors.Success,
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                HorizontalDivider(color = StudioColors.Border)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showDeleteDialog = true },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(if (isNew) "Отмена" else "Удалить")
+                    }
+
+                    Button(
+                        onClick = ::saveNpc,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Сохранить")
+                    }
                 }
             }
         }
@@ -961,6 +1062,12 @@ fun NpcsPane(projectRoot: File) {
             }
         )
     }
+}
+
+private enum class NpcPropertyTab(val label: String) {
+    GENERAL("Основное"),
+    BEHAVIOR("Поведение"),
+    DISPLAY("Отображение")
 }
 
 private data class NpcModelPreviewState(
