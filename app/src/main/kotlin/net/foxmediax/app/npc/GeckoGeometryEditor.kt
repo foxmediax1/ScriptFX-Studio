@@ -1,3 +1,4 @@
+
 package net.foxmediax.app.npc
 
 import net.foxmediax.app.npc.GeckoGeometryLoader.Geometry
@@ -40,6 +41,52 @@ object GeckoGeometryEditor {
         )
 
         return geometry.copy(bones = updatedBones)
+    }
+
+    /**
+     * Изменяет дополнительные свойства кости.
+     *
+     * Трансформация, кубы и остальные кости остаются нетронутыми.
+     * Исходная Geometry не модифицируется.
+     */
+    fun updateBoneProperties(
+        geometry: Geometry,
+        boneName: String,
+        inflate: Float,
+        mirror: Boolean,
+        reset: Boolean
+    ): Geometry {
+        require(boneName.isNotBlank()) {
+            "Имя кости не может быть пустым."
+        }
+
+        require(inflate.isFinite()) {
+            "Bone Inflate не может быть NaN или Infinity."
+        }
+
+        require(inflate in -MAX_INFLATE_ABS..MAX_INFLATE_ABS) {
+            "Bone Inflate должен находиться в диапазоне -64..64."
+        }
+
+        val boneIndex = geometry.bones.indexOfFirst {
+            it.name == boneName
+        }
+
+        require(boneIndex >= 0) {
+            "Кость '$boneName' не найдена."
+        }
+
+        val updatedBones = geometry.bones.toMutableList()
+
+        updatedBones[boneIndex] = updatedBones[boneIndex].copy(
+            inflate = inflate,
+            mirror = mirror,
+            reset = reset
+        )
+
+        return geometry.copy(
+            bones = updatedBones
+        )
     }
 
     fun restoreBoneTransform(
