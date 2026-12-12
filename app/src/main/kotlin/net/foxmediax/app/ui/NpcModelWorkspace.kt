@@ -1448,7 +1448,7 @@ fun NpcModelWorkspace(
 }
 
 @Composable
-fun NpcBoneInspector(
+private fun LegacyNpcBoneInspector(
     geometry: GeckoGeometryLoader.Geometry?,
     originalGeometry: GeckoGeometryLoader.Geometry?,
     selectedBoneName: String?,
